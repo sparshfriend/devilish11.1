@@ -1934,76 +1934,248 @@
     drawHero({ x, y }, { x: size, y: size }, face, clock * 11.0, walking, false, 0, theme);
   }
 
+  // Small drawing helpers for the boss art
+  function poly(pts, fill) {
+    ctx.beginPath();
+    for (const p of pts) ctx.lineTo(p[0], p[1]);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  function disc(x, y, r, fill) {
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(0, r), 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  function glow(x, y, r, rgb, a) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(${rgb},${a})`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    disc(x, y, r, g);
+  }
+  function limb(pts, w, col) {
+    ctx.lineCap = ctx.lineJoin = "round";
+    for (const [width, c] of [[w + 4, "#25040c"], [w, col]]) {
+      ctx.beginPath();
+      for (const p of pts) ctx.lineTo(p[0], p[1]);
+      ctx.lineWidth = width;
+      ctx.strokeStyle = c;
+      ctx.stroke();
+    }
+  }
+
   function drawDevil(x, y, size, opts = {}) {
-    const flap = opts.dead ? 0.35 : Math.sin(clock * 6.0) * 0.18;
+    const dead = !!opts.dead;
+    const rage = !!opts.rage;
+    const wind = opts.wind || 0;     // 0..1 while charging a throw
+    const recoil = opts.recoil || 0; // 1..0 just after a throw
+    const breathe = dead ? 0 : Math.sin(clock * 2.6) * 2;
+    const flap = dead ? 0.35 : Math.sin(clock * 4.5) * 0.22 - wind * 0.25;
     ctx.save();
     ctx.translate(x, y);
-    if (opts.dead) {
+    if (dead) {
       ctx.translate(0, -26 * size);
       ctx.rotate(Math.PI / 2);
     }
     ctx.scale(size, size);
+    if (!dead) glow(0, -75, 105 + Math.sin(clock * 5) * 6, rage ? "255,90,20" : "220,30,90", 0.35);
 
-    ctx.fillStyle = "#4a0d1c";
+    // wings with bone ribs
     for (const side of [-1, 1]) {
       ctx.save();
-      ctx.translate(side * 20, -70);
-      ctx.rotate(side * flap);
+      ctx.translate(side * 18, -72 + breathe);
+      ctx.scale(side, 1);
+      ctx.rotate(flap);
       ctx.beginPath();
       ctx.moveTo(0, 0);
-      ctx.lineTo(side * 62, -34);
-      ctx.lineTo(side * 50, -4);
-      ctx.lineTo(side * 58, 20);
-      ctx.lineTo(side * 32, 8);
-      ctx.lineTo(side * 24, 30);
+      ctx.quadraticCurveTo(25, -55, 82, -48);
+      ctx.quadraticCurveTo(62, -28, 74, 4);
+      ctx.quadraticCurveTo(52, -6, 48, 28);
+      ctx.quadraticCurveTo(32, 8, 20, 34);
       ctx.lineTo(0, 18);
       ctx.closePath();
+      ctx.fillStyle = rage ? "#6b1410" : "#3d0a24";
       ctx.fill();
+      ctx.strokeStyle = "#a8263f";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      for (const [ex, ey] of [[74, 4], [48, 28], [20, 34]]) {
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(28, -34, ex, ey);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
-    ctx.fillStyle = "#b3162b";
+    // swishing tail
+    const sw = dead ? 0 : Math.sin(clock * 3) * 12;
     ctx.beginPath();
-    ctx.roundRect(-26, -78, 52, 62, 18);
-    ctx.fill();
-    ctx.fillRect(-20, -20, 13, 20);
-    ctx.fillRect(7, -20, 13, 20);
-    const arm = opts.throwing ? -26 : 0;
-    ctx.fillRect(-38, -70 + arm, 13, 34);
-    ctx.fillRect(25, -70, 13, 34);
+    ctx.moveTo(10, -28);
+    ctx.bezierCurveTo(45, -5, 62, -20 + sw, 55, -48 + sw);
+    ctx.strokeStyle = "#8f1024";
+    ctx.lineWidth = 6;
+    ctx.lineCap = "round";
+    ctx.stroke();
+    poly([[55, -66 + sw], [66, -46 + sw], [55, -51 + sw], [45, -45 + sw]], "#e0314a");
 
+    // legs and hooves
+    for (const side of [-1, 1]) {
+      limb([[side * 11, -30], [side * 20, -16], [side * 15, -5]], 11, "#8f1024");
+      poly([[side * 7, -9], [side * 24, -9], [side * 27, 0], [side * 6, 0]], "#1b0308");
+    }
+
+    ctx.save();
+    ctx.translate(recoil * -6, breathe);
+    // back arm
+    limb([[23, -68], [40, -52], [34, -34 + wind * -8]], 11, "#9c1228");
+    // torso, muscles, belt
+    const body = ctx.createLinearGradient(-30, -80, 30, -25);
+    body.addColorStop(0, "#ef3b4f");
+    body.addColorStop(1, "#7a0c20");
+    poly([[-32, -77], [32, -77], [19, -28], [-19, -28]], body);
+    ctx.strokeStyle = "#5e0818";
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(0, -98, 27, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#f2e3c2";
+    ctx.moveTo(-18, -62);
+    ctx.quadraticCurveTo(-8, -54, 0, -62);
+    ctx.quadraticCurveTo(8, -54, 18, -62);
+    ctx.moveTo(0, -62);
+    ctx.lineTo(0, -38);
+    ctx.stroke();
+    poly([[-21, -36], [21, -36], [14, -16], [0, -26], [-14, -16]], "#24101f");
+    disc(0, -33, 5, "#ffc94a");
+
+    // throwing arm: raises while charging, snaps forward on release
+    const hx = -37 + wind * 4 + recoil * -20;
+    const hy = -40 - wind * 49 - recoil * 30;
+    limb([[-24, -68], [-45, -62 - wind * 12], [hx, hy]], 12, "#c91d36");
+    disc(hx, hy, 8, "#e0314a");
+    if (wind > 0) {
+      glow(hx, hy, 14 + wind * 26, "255,150,30", 0.9);
+      for (let i = 0; i < 5; i++) {
+        const a = clock * 9 + i * 1.26;
+        const d = 30 - wind * 18;
+        disc(hx + Math.cos(a) * d, hy + Math.sin(a) * d, 2.5, "#ffe06b");
+      }
+    }
+
+    // head
+    ctx.save();
+    ctx.translate(-recoil * 4, -98);
+    ctx.rotate(dead ? 0 : Math.sin(clock * 2) * 0.04 - recoil * 0.15);
     for (const side of [-1, 1]) {
       ctx.beginPath();
-      ctx.moveTo(side * 10, -120);
-      ctx.quadraticCurveTo(side * 34, -126, side * 32, -148);
-      ctx.quadraticCurveTo(side * 22, -130, side * 22, -112);
+      ctx.moveTo(side * 9, -20);
+      ctx.bezierCurveTo(side * 40, -22, side * 45, -40, side * 33, -58);
+      ctx.bezierCurveTo(side * 31, -38, side * 24, -34, side * 21, -12);
+      ctx.fillStyle = "#f2e3c2";
       ctx.fill();
+      ctx.strokeStyle = "#8a6a45";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      poly([[side * 22, -8], [side * 42, -16], [side * 25, 7]], "#b3162b");
     }
-
-    if (opts.dead) {
+    poly([[-26, -10], [-16, -25], [16, -25], [26, -10], [19, 15], [0, 29], [-19, 15]], "#d6213b");
+    poly([[-7, 22], [7, 22], [0, 40]], "#1b0308"); // beard
+    if (dead) {
       ctx.strokeStyle = "#1b0308";
       ctx.lineWidth = 3;
-      for (const ex of [-10, 10]) {
-        ctx.beginPath();
-        ctx.moveTo(ex - 5, -105);
-        ctx.lineTo(ex + 5, -95);
-        ctx.moveTo(ex + 5, -105);
-        ctx.lineTo(ex - 5, -95);
-        ctx.stroke();
-      }
-    } else {
-      ctx.fillStyle = "#ffd23f";
       ctx.beginPath();
-      ctx.arc(-10, -101, 5, 0, Math.PI * 2);
-      ctx.arc(10, -101, 5, 0, Math.PI * 2);
+      for (const ex of [-11, 11]) {
+        ctx.moveTo(ex - 5, -9);
+        ctx.lineTo(ex + 5, 1);
+        ctx.moveTo(ex + 5, -9);
+        ctx.lineTo(ex - 5, 1);
+      }
+      ctx.stroke();
+    } else {
+      const blink = clock % 3.4 < 0.12;
+      for (const side of [-1, 1]) {
+        glow(side * 11, -3, 13, "255,200,40", 0.7);
+        poly([[side * 4, -2], [side * 19, -10], [side * 16, blink ? -8 : 2]], "#ffe45c");
+      }
+    }
+    poly([[-21, -14], [-3, -6], [-4, -2], [-21, -10]], "#4a0612");
+    poly([[21, -14], [3, -6], [4, -2], [21, -10]], "#4a0612");
+    const open = dead ? 3 : 4 + wind * 4 + recoil * 8;
+    poly([[-14, 9], [14, 9], [8, 10 + open], [-8, 10 + open]], "#1b0308");
+    for (const fx of [-10, 6]) poly([[fx, 9], [fx + 4, 9], [fx + 2, 15]], "#fff4dc");
+    ctx.restore();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawFireball(s) {
+    const r = s.r;
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.globalCompositeOperation = "lighter";
+    glow(0, 0, r * 3, "255,90,10", 0.55);
+    // flickering flame tail
+    for (const [len, wid, col] of [[5.2, 1.15, "rgba(200,30,10,0.6)"], [3.8, 0.9, "rgba(255,100,10,0.75)"], [2.4, 0.6, "rgba(255,200,50,0.85)"]]) {
+      const f = Math.sin(clock * 23 + len * 7) * r * 0.45;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * wid);
+      ctx.quadraticCurveTo(r * len * 0.5, -r * wid - f, r * len + f, f * 0.5);
+      ctx.quadraticCurveTo(r * len * 0.5, r * wid - f, 0, r * wid);
+      ctx.fillStyle = col;
       ctx.fill();
     }
-    ctx.fillStyle = "#1b0308";
-    ctx.fillRect(-12, -88, 24, 5);
+    // sparks streaming behind
+    for (let i = 0; i < 8; i++) {
+      const k = (clock * 2.4 + i / 8) % 1;
+      disc(r + k * r * 6, Math.sin(i * 4.7 + k * 6) * r * (0.4 + k), 3.5 * (1 - k), "#ffb52e");
+    }
+    disc(0, 0, r * (1 + Math.sin(clock * 28) * 0.07), "#ff6a1a");
+    glow(-3, 0, r, "255,245,180", 1);
+    disc(-4, 0, r * 0.4, "#fff6c8");
+    ctx.restore();
+  }
+
+  function drawRock(s) {
+    const r = s.r;
+    const grounded = s.y >= FLOOR_Y - r - 1;
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.beginPath();
+    ctx.ellipse(s.x, FLOOR_Y, r * 1.1, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (grounded) { // dust kicked up while rolling
+      for (let i = 0; i < 6; i++) {
+        const k = (clock * 2 + i / 6) % 1;
+        disc(s.x + r * 0.6 + k * 55, FLOOR_Y - 4 - k * (10 + (i % 3) * 7), 3 + k * 7, `rgba(190,165,180,${0.45 * (1 - k)})`);
+      }
+    }
+    ctx.translate(s.x, s.y);
+    ctx.rotate(-s.spin);
+    const pts = [1.08, 0.9, 1.05, 0.86, 1.1, 0.93, 1.02, 0.88, 1.0].map((m, i, a) => {
+      const t = (i / a.length) * Math.PI * 2;
+      return [Math.cos(t) * r * m, Math.sin(t) * r * m];
+    });
+    const g = ctx.createRadialGradient(-r * 0.4, -r * 0.4, 1, 0, 0, r * 1.3);
+    g.addColorStop(0, "#b9adc2");
+    g.addColorStop(0.55, "#6f6479");
+    g.addColorStop(1, "#332b3d");
+    poly(pts, g);
+    ctx.strokeStyle = "#1d1724";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    // glowing lava cracks
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.8, -r * 0.2);
+    ctx.lineTo(-r * 0.2, 0);
+    ctx.lineTo(r * 0.1, -r * 0.45);
+    ctx.lineTo(r * 0.6, -r * 0.55);
+    ctx.moveTo(-r * 0.2, 0);
+    ctx.lineTo(r * 0.15, r * 0.4);
+    ctx.lineTo(0, r * 0.8);
+    ctx.strokeStyle = `rgba(255,120,30,${0.75 + Math.sin(clock * 10) * 0.25})`;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    disc(r * 0.42, r * 0.28, r * 0.16, "#3d3447");
     ctx.restore();
   }
 
@@ -2046,6 +2218,7 @@
       lastArrival: 0,
       time: 0,
       endT: -1,
+      threwAt: -9,
     };
     state = State.BOSS;
     stateT = 0.0;
@@ -2068,6 +2241,8 @@
       return;
     }
     boss.lastArrival = arrival;
+    boss.threwAt = boss.time;
+    burst({ x: BOSS_X - 60, y: FLOOR_Y - 130 }, 14, [[1, 0.5, 0.1], [1, 0.85, 0.3]], 170, 100, 0.4, 4.5);
     const r = fire ? 14 : 18;
     boss.shots.push({ fire, r, speed, x: BOSS_X - 60, y: FLOOR_Y - 130, spin: 0 });
     boss.wait = (final ? 0.9 : 1.25) + Math.random() * 0.5;
@@ -2104,9 +2279,15 @@
       s.x -= s.speed * dt;
       s.y = Math.min(FLOOR_Y - s.r, s.y + 520 * dt);
       s.spin += dt * 9;
+      if (!s.fire && !s.landed && s.y >= FLOOR_Y - s.r) {
+        s.landed = true;
+        shake = Math.max(shake, 5);
+        burst({ x: s.x, y: FLOOR_Y - 4 }, 18, [[0.65, 0.58, 0.68], [0.4, 0.34, 0.45]], 190, 500, 0.6, 6);
+      }
       if (boss.hurt <= 0 && circleHitsRect(s.x, s.y, s.r - 3, body)) {
         boss.shots.splice(i, 1);
         boss.hearts -= 1;
+        burst({ x: s.x, y: s.y }, 28, s.fire ? [[1, 0.4, 0.1], [1, 0.85, 0.3]] : [[0.65, 0.58, 0.68], [0.4, 0.34, 0.45]], 280, 450, 0.7, 6);
         boss.hurt = 1.2;
         shake = 12;
         flash = 0.3;
@@ -2135,7 +2316,12 @@
     const final = boss.num === 2;
     const t = boss.endT;
     if (t < 0) {
-      drawDevil(BOSS_X, FLOOR_Y - 4 + Math.sin(clock * 2.5) * 5, 1.5, { throwing: boss.wait < 0.35 });
+      const more = boss.dodged + boss.shots.length < boss.total;
+      drawDevil(BOSS_X, FLOOR_Y - 4 + Math.sin(clock * 2.5) * 5, 1.5, {
+        wind: more ? clamp(1 - boss.wait / 0.5, 0, 1) : 0,
+        recoil: clamp(1 - (boss.time - boss.threwAt) / 0.3, 0, 1),
+        rage: final,
+      });
     } else if (final) {
       drawDevil(t > 0.8 ? BOSS_X - 150 : BOSS_X, FLOOR_Y, 1.5, { dead: t > 0.8 });
     } else {
@@ -2143,37 +2329,8 @@
     }
 
     for (const s of boss.shots) {
-      ctx.save();
-      ctx.translate(s.x, s.y);
-      if (s.fire) {
-        ctx.fillStyle = "rgba(255, 90, 20, 0.55)";
-        ctx.beginPath();
-        ctx.moveTo(0, -s.r);
-        ctx.lineTo(s.r * 3 + Math.sin(clock * 30) * 5, 0);
-        ctx.lineTo(0, s.r);
-        ctx.fill();
-        ctx.fillStyle = "#ff6a1a";
-        ctx.beginPath();
-        ctx.arc(0, 0, s.r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "#ffe06b";
-        ctx.beginPath();
-        ctx.arc(-2, 0, s.r * 0.5, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.rotate(-s.spin);
-        ctx.fillStyle = "#8b8296";
-        ctx.beginPath();
-        for (let i = 0; i < 7; i++) {
-          const a = (i / 7) * Math.PI * 2;
-          const rr = s.r * (i % 2 ? 0.82 : 1.05);
-          ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
-        }
-        ctx.fill();
-        ctx.fillStyle = "#5c546a";
-        ctx.fillRect(-6, -5, 7, 7);
-      }
-      ctx.restore();
+      if (s.fire) drawFireball(s);
+      else drawRock(s);
     }
 
     if (boss.hurt <= 0 || Math.floor(clock * 12) % 2 === 0) {
