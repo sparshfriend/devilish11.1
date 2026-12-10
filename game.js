@@ -24,11 +24,11 @@
   const STORAGE_MUTE_KEY = "devilish_muted";
   const STORAGE_CLEARS_KEY = "devilish_clears";
 
-  // Gesture controls (Webcam + MediaPipe HandLandmarker + local fallback)
-  const GESTURE_RAMP = 0.07;
-  const GESTURE_HOLD_GRACE = 0.22;
-  const GESTURE_TIMEOUT = 0.90;
-  const GESTURE_ALPHA = 0.88;
+  // Gesture controls (Webcam + MediaPipe HandLandmarker + low-latency local fallback)
+  const GESTURE_RAMP = 0.045;
+  const GESTURE_HOLD_GRACE = 0.10;
+  const GESTURE_TIMEOUT = 0.35;
+  const GESTURE_ALPHA = 0.94;
 
   // Player tuning (bigger hero + consistent full-height jump on every tap)
   const PW = 25.0;
@@ -57,7 +57,7 @@
 
   const canvas = document.getElementById("game");
   const stage = document.getElementById("stage");
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { alpha: false });
 
   const mainMenu = document.getElementById("main-menu");
   const playBtn = document.getElementById("play-btn");
@@ -116,7 +116,7 @@
   const controlsCloseBtn = document.getElementById("controls-close-btn");
 
   const camPreview = document.getElementById("cam-preview");
-  const camCtx = camPreview.getContext("2d");
+  const camCtx = camPreview.getContext("2d", { alpha: false });
   const camBtn = document.getElementById("cam-btn");
   const camVideo = document.getElementById("cam-video");
 
@@ -239,26 +239,32 @@
   let gSmoothedX = null;
   let gLastLms = null;
   let gLastVideoTime = -1;
+  let gLastPreviewVideoTime = -1;
   let gLastDetectVideoTime = -1;
   let gLastFrameAdvanceAt = 0;
   let gLastDetectAt = 0;
   let gLastDetectTs = 0;
   let gDetectErrors = 0;
-  let gForceCpu = true;
+  let gForceCpu = false;
   let gFallbackMode = false;
   let gFallbackY = 0.6;
   let gPrevGrayFrame = null;
   let gRecreatingLandmarker = false;
   let gRestartingCam = false;
   let gPumpRafId = 0;
+  let gVfcId = 0;
   let handLandmarker = null;
   let visionFileset = null;
   let visionModule = null;
   let camStream = null;
   const camProcCanvas = document.createElement("canvas");
-  camProcCanvas.width = 256;
-  camProcCanvas.height = 192;
+  camProcCanvas.width = 192;
+  camProcCanvas.height = 144;
   const camProcCtx = camProcCanvas.getContext("2d", { willReadFrequently: true });
+  const camSendCanvas = document.createElement("canvas");
+  camSendCanvas.width = 192;
+  camSendCanvas.height = 144;
+  const camSendCtx = camSendCanvas.getContext("2d", { alpha: false });
 
   let parts = [];
   let embers = [];
@@ -281,6 +287,7 @@
   // --------------------------------------------------------------------------
   let audioCtx = null;
   let masterGain = null;
+  let compressor = null;
   const sfxBuffers = {};
 
   function makeSfxBuffer(ac, f0, f1, dur, vol, wave, noise) {
@@ -313,9 +320,17 @@
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       audioCtx = new AC();
+      compressor = audioCtx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 6;
+      compressor.attack.value = 0.004;
+      compressor.release.value = 0.15;
+      compressor.connect(audioCtx.destination);
+
       masterGain = audioCtx.createGain();
-      masterGain.gain.value = isMuted ? 0.0 : 0.5;
-      masterGain.connect(audioCtx.destination);
+      masterGain.gain.value = isMuted ? 0.0 : 0.65;
+      masterGain.connect(compressor);
 
       sfxBuffers.jump = makeSfxBuffer(audioCtx, 260, 620, 0.14, 0.28, 0, 0.0);
       sfxBuffers.land = makeSfxBuffer(audioCtx, 120, 60, 0.06, 0.3, 1, 0.5);
@@ -331,21 +346,27 @@
     }
   }
 
+  // Unlock audio automatically on first pointer interaction anywhere
+  window.addEventListener("pointerdown", () => {
+    ensureAudio();
+  }, { passive: true });
+
   // --------------------------------------------------------------------------
-  // Procedural music: levels / boss fights (intense) / animations
+  // Procedural music: intense boss fights, 4 distinct level themes, & animations
   // --------------------------------------------------------------------------
-  const music = { gain: null, timer: null, mode: null, step: 0, nextT: 0, noise: null, shaper: null };
+  const music = { gain: null, timer: null, mode: null, step: 0, nextT: 0, noise: null };
 
   function mFreq(m) {
     return 440 * Math.pow(2, (m - 69) / 12);
   }
-  function mTone(midi, t, dur, type, vol, lp) {
+  function mTone(midi, t, dur, type, vol, lp, detune = 0) {
     const o = audioCtx.createOscillator();
     const g = audioCtx.createGain();
     o.type = type;
     o.frequency.value = mFreq(midi);
+    if (detune) o.detune.value = detune;
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vol, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     let out = o;
     if (lp) {
@@ -358,19 +379,23 @@
     out.connect(g);
     g.connect(music.gain);
     o.start(t);
-    o.stop(t + dur + 0.05);
+    o.stop(t + dur + 0.04);
   }
-  function mKick(t, vol) {
+  function mKick(t, vol, punch = 165) {
     const o = audioCtx.createOscillator();
     const g = audioCtx.createGain();
-    o.frequency.setValueAtTime(160, t);
-    o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    o.frequency.setValueAtTime(punch, t);
+    o.frequency.exponentialRampToValueAtTime(38, t + 0.13);
     g.gain.setValueAtTime(vol, t);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
     o.connect(g);
     g.connect(music.gain);
     o.start(t);
-    o.stop(t + 0.2);
+    o.stop(t + 0.21);
+  }
+  function mSnare(t, vol) {
+    mTone(56, t, 0.07, "triangle", vol * 0.45, 700);
+    mNoise(t, 0.13, vol, 1400);
   }
   function mNoise(t, dur, vol, hp) {
     if (!music.noise) {
@@ -386,7 +411,7 @@
     f.type = "highpass";
     f.frequency.value = hp;
     const g = audioCtx.createGain();
-    g.gain.setValueAtTime(vol, t);
+    g.gain.setValueAtTime(Math.max(0.0002, vol), t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     s.connect(f);
     f.connect(g);
@@ -397,58 +422,175 @@
 
   function musicMode() {
     if (isLocked || lockShown) return null;
-    if (state === State.BOSS) return "boss";
-    if (state === State.SCENE || state === State.TITLE || state === State.END) return "scene";
-    if (state === State.PLAY || state === State.DEAD || state === State.WON) return "level";
+    if (state === State.BOSS) return boss && boss.num === 2 ? "boss2" : "boss1";
+    if (state === State.SCENE) {
+      return scene && scene.slides === OUTRO ? "scene_outro" : "scene_intro";
+    }
+    if (state === State.TITLE) return "title";
+    if (state === State.END) return "end";
+    if (state === State.PLAY || state === State.DEAD || state === State.WON) {
+      const themeIdx = levelIdx >= 0 ? levelIdx % 4 : 0;
+      return `level${themeIdx}`;
+    }
     return null;
   }
 
   function bossIntensity() {
     if (!boss) return 0.0;
     const prog = clamp(boss.dodged / Math.max(1, boss.total), 0, 1);
-    const lost = clamp(3 - (boss.hearts || 0), 0, 3) * 0.08;
+    const lost = clamp(3 - (boss.hearts || 0), 0, 3) * 0.1;
     return clamp(prog + lost, 0, 1);
   }
 
-  // one 16th-note step of music
+  // One 16th-note step of procedural music
   function musicStep(mode, s, t) {
     const bar = Math.floor(s / 16) % 4;
     const st = s % 16;
-    if (mode === "level") {
-      const root = 33 + [0, 5, 7, 3][levelIdx >= 0 ? levelIdx % 4 : 0]; // A1-based, varies by level
-      const prog = [0, 3, 5, 7][bar];
-      const r = root + prog;
-      if ([0, 3, 6, 8, 11, 14].includes(st)) mTone(r + (st === 8 ? 12 : 0), t, 0.16, "sawtooth", 0.16, 520);
-      if (st % 4 === 0) mKick(t, 0.55);
-      if (st === 4 || st === 12) mNoise(t, 0.12, 0.22, 1500);
-      if (st % 2 === 0) mNoise(t, 0.03, 0.07, 7000);
-      const arp = [0, 7, 12, 7, 3, 10, 12, 15][st % 8];
-      mTone(r + 24 + arp, t, 0.11, "square", 0.045, 2400);
-    } else if (mode === "boss") {
+
+    if (mode === "boss1" || mode === "boss2") {
+      // Intense, fast-paced boss battle music
       const k = bossIntensity();
-      const r = 31 + [0, 1, 0, 6][bar]; // dark: minor, flat-2, tritone
-      mTone(r + (st % 4 === 2 ? 12 : 0), t, 0.1, "sawtooth", 0.2, 900 + k * 800);
-      if (st % 4 === 0 || (k > 0.4 && st === 10)) mKick(t, 0.75);
-      if (st === 4 || st === 12) mNoise(t, 0.15, 0.32, 1200);
-      if (k > 0.7 && bar === 3 && st >= 8) mNoise(t, 0.06, 0.22, 2500); // snare roll
-      mNoise(t, 0.025, 0.1 + k * 0.08, 8000);
-      if ([0, 3, 6, 10, 13].includes(st)) {
-        const lead = [24, 25, 24, 30, 27][[0, 3, 6, 10, 13].indexOf(st)];
-        mTone(r + lead, t, 0.13, "sawtooth", 0.07 + k * 0.05, 2800);
+      const finalBoost = mode === "boss2" ? 0.25 : 0.0;
+      const intensity = clamp(k + finalBoost, 0, 1);
+      const r = (mode === "boss2" ? 29 : 31) + [0, 1, 3, 6][bar]; // Phrygian dominant + tritone tension
+
+      // Relentless driving bass (double-layered sawtooth)
+      const bassNote = r + (st % 4 === 2 ? 12 : st % 8 === 7 ? 1 : 0);
+      mTone(bassNote, t, 0.11, "sawtooth", 0.24, 950 + intensity * 1200);
+      mTone(bassNote - 12, t, 0.11, "square", 0.13, 350);
+
+      // Heavy double-kick + thunderous snare + rapid fills
+      if (st % 4 === 0 || (intensity > 0.2 && (st === 6 || st === 10)) || (intensity > 0.55 && st % 2 === 0 && st >= 12)) {
+        mKick(t, 0.85, 190);
       }
-      if (k > 0.45) mTone(r + 36 + (st % 2 ? 1 : 0), t, 0.06, "square", 0.04, 4000);
-      if (k > 0.8 && st % 2 === 0) mTone(r + 12, t, 0.07, "sawtooth", 0.1, 1500);
-    } else if (mode === "scene") {
-      const root = 45 + [0, 3, 5, 2][bar];
+      if (st === 4 || st === 12) mSnare(t, 0.42);
+      if (bar === 3 && st >= 10 && st % 2 === (intensity > 0.5 ? 0 : 1)) {
+        mSnare(t, 0.22 + (st - 10) * 0.04);
+      }
+      mNoise(t, 0.03, 0.11 + intensity * 0.09, 7500);
+
+      // Aggressive power chord stabs
+      if (st === 0 || st === 6 || st === 10) {
+        mTone(r + 12, t, 0.18, "sawtooth", 0.11, 2200, -7);
+        mTone(r + 19, t, 0.18, "sawtooth", 0.10, 2200, 7);
+      }
+
+      // Urgent Devil-throne lead melody
+      const bossMel = [24, -1, 25, 24, 27, -1, 24, 22, 24, -1, 30, 29, 27, 25, 24, 19];
+      const mOff = bossMel[st];
+      if (mOff >= 0) {
+        mTone(r + mOff, t, 0.13, "sawtooth", 0.12 + intensity * 0.06, 3400);
+        if (intensity > 0.45) {
+          mTone(r + mOff + 12, t, 0.08, "square", 0.05, 4200);
+        }
+      }
+      return;
+    }
+
+    if (mode === "level0") {
+      // Castle Hall Theme (A minor, crisp chiptune-synth adventure march)
+      const r = 45 + [0, -2, -4, -5][bar];
+      if ([0, 2, 4, 6, 8, 10, 12, 14].includes(st)) {
+        mTone(r - 12 + (st % 4 === 2 ? 12 : 0), t, 0.13, "sawtooth", 0.19, 650);
+      }
+      if (st === 0 || st === 8 || st === 10) mKick(t, 0.62);
+      if (st === 4 || st === 12) mSnare(t, 0.25);
+      if (st % 2 === 1) mNoise(t, 0.03, 0.08, 7000);
+      const mel = [12, -1, 15, -1, 19, 17, 15, -1, 14, -1, 15, 17, 19, -1, 12, -1];
+      if (mel[st] >= 0) mTone(r + mel[st], t, 0.17, "square", 0.09, 2600);
+      return;
+    }
+
+    if (mode === "level1") {
+      // Molten Cavern Theme (E minor, syncopated industrial groove)
+      const r = 40 + [0, 3, 5, 2][bar];
+      if ([0, 3, 6, 8, 11, 14].includes(st)) {
+        mTone(r - 12, t, 0.15, "sawtooth", 0.22, 520 + (st % 6) * 60);
+      }
+      if (st === 0 || st === 3 || st === 8) mKick(t, 0.66, 145);
+      if (st === 4 || st === 12 || (bar === 3 && st === 15)) mSnare(t, 0.28);
+      if (st % 2 === 0) mNoise(t, 0.035, 0.07, 6200);
+      const arp = [12, 15, 19, 24, 19, 15, 14, 15];
+      if (st % 2 === 0) mTone(r + arp[(st >> 1) % 8], t, 0.12, "triangle", 0.12, 2200);
+      return;
+    }
+
+    if (mode === "level2") {
+      // Clockwork Spire Theme (D minor, fast baroque arpeggios & driving pulse)
+      const r = 38 + [0, 5, 3, 7][bar];
+      if (st % 4 === 0) mKick(t, 0.58);
+      if (st === 4 || st === 12) mSnare(t, 0.22);
+      if (st % 2 === 1) mNoise(t, 0.025, 0.09, 8500);
+      mTone(r + (st % 2 === 0 ? 0 : 12), t, 0.1, "triangle", 0.18, 900);
+      const baroq = [12, 19, 15, 19, 24, 19, 15, 19, 14, 21, 17, 21, 26, 21, 17, 14];
+      mTone(r + baroq[st], t, 0.09, "square", 0.075, 2800);
+      return;
+    }
+
+    if (mode === "level3") {
+      // Crimson Ascent Theme (C# minor, urgent high-energy finale climb)
+      const r = 37 + [0, 8, 5, 7][bar];
+      if (st % 2 === 0) mTone(r + (st % 4 === 2 ? 12 : 0), t, 0.11, "sawtooth", 0.20, 900);
+      if (st === 0 || st === 6 || st === 8) mKick(t, 0.68);
+      if (st === 4 || st === 12) mSnare(t, 0.30);
+      mNoise(t, 0.02, 0.07, 7800);
+      const lead = [24, -1, 24, 27, 29, -1, 27, 24, 23, -1, 24, 27, 31, -1, 29, 27];
+      if (lead[st] >= 0) mTone(r + lead[st], t, 0.14, "sawtooth", 0.10, 3100);
+      return;
+    }
+
+    if (mode === "scene_intro") {
+      // Cutscene Intro Animation: mysterious music-box + dark story tension
+      const r = 41 + [0, 3, 1, -2][bar]; // F minor
       if (st === 0) {
-        for (const off of [0, 3, 7]) mTone(root + off, t, 16 * music.sixteenth * 1.05, "triangle", 0.07, 1200);
-        mTone(root - 12, t, 16 * music.sixteenth, "sine", 0.12, 400);
+        for (const off of [0, 3, 7]) mTone(r + off, t, 16 * music.sixteenth * 1.04, "triangle", 0.12, 1100);
+        mTone(r - 12, t, 16 * music.sixteenth, "sine", 0.18, 380);
       }
-      if ([0, 6, 10].includes(st)) {
-        const sc = [0, 3, 7, 10, 12, 15];
-        mTone(root + 12 + sc[(s * 7 + st) % sc.length], t, 0.9, "sine", 0.06, 3000);
+      const box = [12, -1, 19, -1, 15, -1, 24, -1, 22, -1, 19, -1, 15, -1, 14, -1];
+      if (box[st] >= 0) mTone(r + 12 + box[st], t, 0.55, "sine", 0.10, 3400);
+      if (st === 0 || st === 8) mKick(t, 0.28, 120);
+      if (scene && scene.i >= 1 && st === 12) mTone(r + 1, t, 0.4, "sawtooth", 0.07, 650);
+      return;
+    }
+
+    if (mode === "scene_outro") {
+      // Cutscene Outro Animation: warm, emotional reunion theme
+      const r = 41 + [0, 5, 7, 0][bar]; // F major
+      if (st === 0) {
+        for (const off of [0, 4, 7, 11]) mTone(r + off, t, 16 * music.sixteenth * 1.05, "triangle", 0.11, 1600);
+        mTone(r - 12, t, 16 * music.sixteenth, "sine", 0.18, 420);
       }
-      if (st === 0 || st === 8) mKick(t, 0.22);
+      const chimes = [12, -1, 16, -1, 19, -1, 24, -1, 21, -1, 19, -1, 16, -1, 14, -1];
+      if (chimes[st] >= 0) mTone(r + 12 + chimes[st], t, 0.6, "sine", 0.11, 3800);
+      if (st === 0 || st === 10) mKick(t, 0.24, 110);
+      return;
+    }
+
+    if (mode === "title") {
+      // Main Menu: moody dark-castle atmosphere
+      const r = 45 + [0, 5, 3, 2][bar];
+      if (st === 0) {
+        for (const off of [0, 3, 7]) mTone(r + off, t, 16 * music.sixteenth * 1.05, "triangle", 0.10, 1000);
+        mTone(r - 12, t, 16 * music.sixteenth, "sine", 0.16, 360);
+      }
+      if ([0, 6, 10, 14].includes(st)) {
+        const sc = [12, 15, 19, 22, 19, 15];
+        mTone(r + sc[(s + st) % sc.length], t, 0.5, "sine", 0.09, 2600);
+      }
+      if (st === 0 || st === 8) mKick(t, 0.26, 120);
+      return;
+    }
+
+    if (mode === "end") {
+      // Victory Screen: triumphant fanfare
+      const r = 48 + [0, 5, 7, 0][bar];
+      if (st === 0) {
+        for (const off of [0, 4, 7]) mTone(r + off, t, 12 * music.sixteenth, "triangle", 0.12, 1800);
+      }
+      if (st % 4 === 0) mKick(t, 0.45);
+      if (st === 4 || st === 12) mSnare(t, 0.20);
+      const fanfare = [12, -1, 16, 19, 24, -1, 19, -1, 21, -1, 19, 16, 19, -1, 24, -1];
+      if (fanfare[st] >= 0) mTone(r + fanfare[st], t, 0.22, "square", 0.08, 2800);
     }
   }
 
@@ -456,18 +598,29 @@
     if (!audioCtx || audioCtx.state !== "running") return;
     const mode = musicMode();
     const now = audioCtx.currentTime;
-    // duck while paused / in a menu popup
-    const target = !mode ? 0.0 : isAnyModalOpen() ? 0.12 : mode === "boss" ? 0.5 : 0.36;
-    music.gain.gain.setTargetAtTime(target, now, 0.15);
+    const isBoss = mode === "boss1" || mode === "boss2";
+    const target = !mode ? 0.0 : isPaused ? 0.08 : isAnyModalOpen() ? 0.18 : isBoss ? 0.65 : mode.startsWith("level") ? 0.50 : mode.startsWith("scene") ? 0.48 : 0.36;
+    music.gain.gain.setTargetAtTime(target, now, 0.12);
     if (mode !== music.mode) {
       music.mode = mode;
       music.step = 0;
-      music.nextT = now + 0.05;
+      music.nextT = now + 0.04;
     }
     if (!mode) return;
-    if (music.nextT < now - 0.4) music.nextT = now + 0.05; // tab was throttled
+    if (music.nextT < now - 0.4) music.nextT = now + 0.04;
     while (music.nextT < now + 0.2) {
-      let bpm = mode === "boss" ? 158 + bossIntensity() * 34 : mode === "level" ? 128 : 72;
+      let bpm = 90;
+      if (mode === "boss1") bpm = 162 + bossIntensity() * 32;
+      else if (mode === "boss2") bpm = 172 + bossIntensity() * 30;
+      else if (mode === "level0") bpm = 126;
+      else if (mode === "level1") bpm = 134;
+      else if (mode === "level2") bpm = 140;
+      else if (mode === "level3") bpm = 146;
+      else if (mode === "scene_intro") bpm = 78;
+      else if (mode === "scene_outro") bpm = 86;
+      else if (mode === "title") bpm = 92;
+      else if (mode === "end") bpm = 116;
+
       music.sixteenth = 60 / bpm / 4;
       musicStep(mode, music.step, music.nextT);
       music.nextT += music.sixteenth;
@@ -481,7 +634,7 @@
     music.gain.gain.value = 0.0;
     music.gain.connect(masterGain);
     music.sixteenth = 0.12;
-    music.timer = setInterval(musicTick, 40);
+    music.timer = setInterval(musicTick, 30);
   }
 
   function playSfx(name) {
@@ -1345,7 +1498,7 @@
   settingsSoundBtn.addEventListener("click", () => {
     isMuted = !isMuted;
     localStorage.setItem(STORAGE_MUTE_KEY, isMuted ? "1" : "0");
-    if (masterGain) masterGain.gain.value = isMuted ? 0.0 : 0.5;
+    if (masterGain) masterGain.gain.value = isMuted ? 0.0 : 0.65;
     syncMenuChrome();
   });
   settingsResetStats.addEventListener("click", () => {
@@ -1531,7 +1684,7 @@
   });
 
   // --------------------------------------------------------------------------
-  // Emergency Pause (Pauses gameplay AND 10-minute session timer)
+  // Emergency Pause (Pauses gameplay AND session timer)
   // --------------------------------------------------------------------------
   function togglePause() {
     if (isLocked || (state !== State.PLAY && state !== State.DEAD && state !== State.WON && state !== State.BOSS)) return;
@@ -1565,7 +1718,7 @@
   });
 
   // --------------------------------------------------------------------------
-  // 10-Minute Lock & Passcode Unlock (1000)
+  // Session Limit Lock & Passcode Unlock
   // --------------------------------------------------------------------------
   function lockGame() {
     isLocked = true;
@@ -1635,7 +1788,7 @@
   });
 
   // --------------------------------------------------------------------------
-  // Hand Cam (Browser MediaPipe Hands + Resilient Local Motion Fallback)
+  // Hand Cam (Low-Latency Browser MediaPipe Hands + Resilient Motion Fallback)
   // --------------------------------------------------------------------------
   const FINGER_JOINTS = [[8, 6, 5], [12, 10, 9], [16, 14, 13], [20, 18, 17]];
   const HAND_CONNECTIONS = [
@@ -1652,7 +1805,7 @@
   }
 
   function isOpenPalm(lms) {
-    const aspect = camProcCanvas.height > 0 ? camProcCanvas.width / camProcCanvas.height : 1.0;
+    const aspect = camSendCanvas.height > 0 ? camSendCanvas.width / camSendCanvas.height : 1.0;
     const wrist = lms[0];
     if (lmDist(wrist, lms[9], aspect) < 0.04) return false;
     let extended = 0;
@@ -1660,7 +1813,7 @@
       const dTip = lmDist(wrist, lms[tipIdx], aspect);
       const dPip = lmDist(wrist, lms[pipIdx], aspect);
       const dMcp = lmDist(wrist, lms[mcpIdx], aspect);
-      if (dTip > dPip * 1.0 && dTip > dMcp * 1.06) {
+      if (dTip > dPip * 0.98 && dTip > dMcp * 1.03) {
         extended += 1;
       }
     }
@@ -1744,11 +1897,19 @@
       gX = clamp(gSmoothedX, 0.0, 1.0);
       gHand = true;
       gPalm = isOpenPalm(lms);
+      if (gPalm && !gPrevPalm && gJumpCooldown <= 0.0 && !isPaused && !isAnyModalOpen() && gEnabled && gCamActive) {
+        if (state === State.PLAY || state === State.DEAD || state === State.BOSS) {
+          pressJump(0.18);
+          gJumpCooldown = 0.10;
+        }
+      }
+      gPrevPalm = gPalm;
     } else {
       gLastLms = null;
       if (gAge > GESTURE_HOLD_GRACE) {
         gHand = false;
         gPalm = false;
+        gPrevPalm = false;
       }
     }
   }
@@ -1756,6 +1917,7 @@
   function fallbackDetectHand() {
     const w = camProcCanvas.width;
     const h = camProcCanvas.height;
+    camProcCtx.drawImage(camVideo, 0, 0, w, h);
     const img = camProcCtx.getImageData(0, 0, w, h).data;
     const step = 4;
     const cols = Math.floor(w / step);
@@ -1782,21 +1944,29 @@
     }
     gPrevGrayFrame = gray;
 
-    if (count >= 14) {
+    if (count >= 12) {
       const mx = sumX / count;
       const my = sumY / count;
       gSmoothedX = gSmoothedX === null ? mx : GESTURE_ALPHA * mx + (1.0 - GESTURE_ALPHA) * gSmoothedX;
       gX = clamp(gSmoothedX, 0.0, 1.0);
-      gFallbackY = lerp(gFallbackY, my, 0.4);
+      gFallbackY = lerp(gFallbackY, my, 0.45);
       gHand = true;
       gAge = 0.0;
       gPalm = gFallbackY < 0.38;
+      if (gPalm && !gPrevPalm && gJumpCooldown <= 0.0 && !isPaused && !isAnyModalOpen() && gEnabled && gCamActive) {
+        if (state === State.PLAY || state === State.DEAD || state === State.BOSS) {
+          pressJump(0.18);
+          gJumpCooldown = 0.10;
+        }
+      }
+      gPrevPalm = gPalm;
     } else if (gAge > GESTURE_HOLD_GRACE) {
       gPalm = false;
+      gPrevPalm = false;
     }
   }
 
-  async function initLandmarker(forceCpu = true) {
+  async function initLandmarker(forceCpu = false) {
     if (!visionModule) {
       visionModule = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
     }
@@ -1844,21 +2014,37 @@
   const MODEL_URL =
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
   const HAND_WORKER_SRC = `
+    let vision = null;
+    let fileset = null;
     let landmarker = null;
+    let usingGpu = false;
+    let initArgs = null;
+
+    async function buildLandmarker(delegate) {
+      return await vision.HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: initArgs.model, delegate },
+        runningMode: "VIDEO",
+        numHands: 1,
+        minHandDetectionConfidence: 0.30,
+        minHandPresenceConfidence: 0.30,
+        minTrackingConfidence: 0.30,
+      });
+    }
+
     onmessage = async (e) => {
       const m = e.data;
       if (m.type === "init") {
+        initArgs = m;
         try {
-          const vision = await import(m.base + "/vision_bundle.mjs");
-          const fileset = await vision.FilesetResolver.forVisionTasks(m.base + "/wasm");
-          landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: m.model, delegate: "CPU" },
-            runningMode: "VIDEO",
-            numHands: 1,
-            minHandDetectionConfidence: 0.30,
-            minHandPresenceConfidence: 0.30,
-            minTrackingConfidence: 0.30,
-          });
+          vision = await import(m.base + "/vision_bundle.mjs");
+          fileset = await vision.FilesetResolver.forVisionTasks(m.base + "/wasm");
+          try {
+            landmarker = await buildLandmarker("GPU");
+            usingGpu = true;
+          } catch (_) {
+            landmarker = await buildLandmarker("CPU");
+            usingGpu = false;
+          }
           postMessage({ type: "ready" });
         } catch (err) {
           postMessage({ type: "fail", error: String(err) });
@@ -1870,7 +2056,20 @@
       try {
         hand = landmarker.detectForVideo(m.frame, m.ts).landmarks[0] || null;
       } catch (_) {
-        ok = false;
+        if (usingGpu) {
+          try {
+            landmarker.close();
+          } catch (_) {}
+          try {
+            landmarker = await buildLandmarker("CPU");
+            usingGpu = false;
+            hand = landmarker.detectForVideo(m.frame, m.ts).landmarks[0] || null;
+          } catch (_) {
+            ok = false;
+          }
+        } else {
+          ok = false;
+        }
       }
       m.frame.close();
       postMessage({ type: "result", hand, ok });
@@ -1933,10 +2132,17 @@
     });
   }
 
-  function sendFrameToWorker(ts) {
+  function sendFrameToWorker(ts, targetW, targetH) {
     const worker = handWorker;
     workerBusy = true;
-    createImageBitmap(camProcCanvas)
+    let bitmapPromise;
+    try {
+      bitmapPromise = createImageBitmap(camVideo, { resizeWidth: targetW, resizeHeight: targetH, resizeQuality: "low" });
+    } catch (_) {
+      camSendCtx.drawImage(camVideo, 0, 0, targetW, targetH);
+      bitmapPromise = createImageBitmap(camSendCanvas);
+    }
+    bitmapPromise
       .then((frame) => {
         if (worker === handWorker) worker.postMessage({ type: "frame", frame, ts }, [frame]);
         else frame.close();
@@ -1953,7 +2159,7 @@
     }
     try {
       camStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 30 }, facingMode: "user" },
+        video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 60 }, facingMode: "user" },
         audio: false,
       });
     } catch (_) {
@@ -1972,6 +2178,7 @@
     camVideo.srcObject = camStream;
     await camVideo.play();
     gLastVideoTime = -1;
+    gLastPreviewVideoTime = -1;
     gLastDetectVideoTime = -1;
     gLastFrameAdvanceAt = performance.now();
   }
@@ -2009,19 +2216,26 @@
     }
   }
 
+  const hasVideoFrameCallback = typeof HTMLVideoElement !== "undefined" && "requestVideoFrameCallback" in HTMLVideoElement.prototype;
+
   function scheduleCamPump() {
     if (gPumpRafId) cancelAnimationFrame(gPumpRafId);
     gPumpRafId = requestAnimationFrame(pumpCamFrame);
+    if (hasVideoFrameCallback && !gVfcId && gCamActive && gEnabled) {
+      gVfcId = camVideo.requestVideoFrameCallback(onVideoFrameReady);
+    }
   }
 
-  function pumpCamFrame() {
-    gPumpRafId = 0;
-    if (!gCamActive) return;
-    scheduleCamPump();
+  function onVideoFrameReady() {
+    gVfcId = 0;
+    if (!gCamActive || !gEnabled) return;
+    processCamStep(performance.now());
+    if (hasVideoFrameCallback && gCamActive && gEnabled) {
+      gVfcId = camVideo.requestVideoFrameCallback(onVideoFrameReady);
+    }
+  }
 
-    if (!gEnabled) return;
-
-    const now = performance.now();
+  function processCamStep(now) {
     if (camVideo.paused && camStream && camStream.active) {
       camVideo.play().catch(() => {});
     }
@@ -2036,34 +2250,40 @@
         return;
       }
 
+      // Draw preview immediately whenever a new camera frame arrives (no stutter when worker is busy)
+      if (camVideo.currentTime !== gLastPreviewVideoTime) {
+        gLastPreviewVideoTime = camVideo.currentTime;
+        drawCamPreview(gLastLms);
+      }
+
       const isNewFrame = camVideo.currentTime !== gLastDetectVideoTime;
-      // 20 checks a second with the worker; fewer if detection has to share the game thread
-      const interval = handWorker || gFallbackMode ? 16 : 40;
+      // Zero artificial interval when running on the background worker or fast motion fallback
+      const interval = handWorker || gFallbackMode ? 0 : 28;
       if (isNewFrame && !workerBusy && now - gLastDetectAt >= interval) {
         gLastDetectAt = now;
         gLastDetectVideoTime = camVideo.currentTime;
 
-        const targetW = 256;
-        const targetH = Math.max(144, Math.round((targetW * camVideo.videoHeight) / camVideo.videoWidth));
+        const targetW = 192;
+        const targetH = Math.max(108, Math.round((targetW * camVideo.videoHeight) / camVideo.videoWidth));
         if (camProcCanvas.width !== targetW || camProcCanvas.height !== targetH) {
           camProcCanvas.width = targetW;
           camProcCanvas.height = targetH;
+          camSendCanvas.width = targetW;
+          camSendCanvas.height = targetH;
           gPrevGrayFrame = null;
         }
-        camProcCtx.drawImage(camVideo, 0, 0, targetW, targetH);
-
-        drawCamPreview(gLastLms);
 
         if (gFallbackMode) {
           fallbackDetectHand();
         } else if (handWorker) {
           gLastDetectTs = Math.max(gLastDetectTs + 1, Math.round(now));
-          sendFrameToWorker(gLastDetectTs);
+          sendFrameToWorker(gLastDetectTs, targetW, targetH);
         } else if (handLandmarker && !gRecreatingLandmarker) {
+          camSendCtx.drawImage(camVideo, 0, 0, targetW, targetH);
           const detectTs = Math.max(gLastDetectTs + 1, Math.round(now));
           gLastDetectTs = detectTs;
           try {
-            const res = handLandmarker.detectForVideo(camProcCanvas, detectTs);
+            const res = handLandmarker.detectForVideo(camSendCanvas, detectTs);
             gDetectErrors = 0;
             const lms = res && res.landmarks && res.landmarks[0];
             processLandmarks(lms || null);
@@ -2076,6 +2296,14 @@
         }
       }
     }
+  }
+
+  function pumpCamFrame() {
+    gPumpRafId = 0;
+    if (!gCamActive) return;
+    scheduleCamPump();
+    if (!gEnabled) return;
+    processCamStep(performance.now());
   }
 
   async function startHandCam() {
@@ -2103,6 +2331,7 @@
       gDetectErrors = 0;
       gLastDetectAt = 0;
       gLastVideoTime = camVideo.currentTime;
+      gLastPreviewVideoTime = -1;
       gLastDetectVideoTime = -1;
       gLastFrameAdvanceAt = performance.now();
       camPreview.classList.add("active");
@@ -2126,11 +2355,16 @@
     if (gEnabled) {
       gLastFrameAdvanceAt = performance.now();
       gLastVideoTime = camVideo.currentTime;
+      gLastPreviewVideoTime = -1;
       gLastDetectVideoTime = -1;
       camPreview.classList.add("active");
       camBtn.textContent = gFallbackMode ? "Hand Cam: Motion (G)" : "Hand Cam: ON (G)";
       scheduleCamPump();
     } else {
+      if (gVfcId && camVideo.cancelVideoFrameCallback) {
+        camVideo.cancelVideoFrameCallback(gVfcId);
+        gVfcId = 0;
+      }
       camPreview.classList.remove("active");
       camBtn.textContent = "Hand Cam: OFF (G)";
       gHand = false;
@@ -2617,7 +2851,7 @@
     drawTopLeftInfo(22);
   }
 
-  // ---- Cutscenes ------------------------------------------------------------
+  // ---- Cutscenes (compact framing, no skip prompt text) ----------------------
   const SLIDE_TIME = 4.0;
   const ease = (t) => clamp(t, 0, 1);
 
@@ -2625,44 +2859,46 @@
     {
       text: "You and your little brother lived a quiet life...",
       draw: () => {
-        hero(560, FLOOR_Y, 3, 1, false);
-        hero(720, FLOOR_Y, 2.2, -1, false, brotherTheme());
+        hero(580, FLOOR_Y, 2.15, 1, false);
+        hero(700, FLOOR_Y, 1.6, -1, false, brotherTheme());
       },
     },
     {
       text: "Until one night, the Devil came.",
       draw: (t) => {
-        hero(560, FLOOR_Y, 3, 1, false);
-        hero(720, FLOOR_Y, 2.2, 1, false, brotherTheme());
-        drawDevil(1400 - 480 * ease(t / 2.5), FLOOR_Y - 60, 1.7);
+        hero(580, FLOOR_Y, 2.15, 1, false);
+        hero(700, FLOOR_Y, 1.6, 1, false, brotherTheme());
+        drawDevil(1340 - 450 * ease(t / 2.5), FLOOR_Y - 45, 1.25);
       },
     },
     {
       text: "He grabbed your brother and flew to his castle!",
       draw: (t) => {
-        const x = 800 + t * 170;
-        const y = FLOOR_Y - 60 - t * 90;
-        drawDevil(x, y, 1.7);
-        hero(x - 60, y + 20, 1.6, -1, false, brotherTheme());
-        hero(560, FLOOR_Y, 3, 1, false);
+        const x = 820 + t * 155;
+        const y = FLOOR_Y - 45 - t * 80;
+        drawDevil(x, y, 1.25);
+        hero(x - 45, y + 16, 1.15, -1, false, brotherTheme());
+        hero(580, FLOOR_Y, 2.15, 1, false);
       },
     },
     {
       text: "Escape all 20 rooms of the castle. Bring him home.",
       draw: (t) => {
-        hero(300 + t * 190, FLOOR_Y, 3, 1, true);
+        hero(340 + t * 175, FLOOR_Y, 2.15, 1, true);
       },
     },
   ];
 
   function drawCage(x, open) {
     ctx.strokeStyle = "#c9c2d8";
-    ctx.lineWidth = 5;
-    ctx.strokeRect(x - 70, FLOOR_Y - 140 - open * 220, 140, 140);
-    for (let i = -45; i <= 45; i += 22.5) {
+    ctx.lineWidth = 4;
+    const size = 104;
+    const lift = open * 165;
+    ctx.strokeRect(x - size / 2, FLOOR_Y - size - lift, size, size);
+    for (let i = -34; i <= 34; i += 17) {
       ctx.beginPath();
-      ctx.moveTo(x + i, FLOOR_Y - 140 - open * 220);
-      ctx.lineTo(x + i, FLOOR_Y - open * 220);
+      ctx.moveTo(x + i, FLOOR_Y - size - lift);
+      ctx.lineTo(x + i, FLOOR_Y - lift);
       ctx.stroke();
     }
   }
@@ -2671,32 +2907,32 @@
     {
       text: "The Devil has fallen. Beyond him is the last room.",
       draw: (t) => {
-        drawDevil(660, FLOOR_Y, 1.5, { dead: true });
-        hero(200 + t * 90, FLOOR_Y, 3, 1, true);
+        drawDevil(680, FLOOR_Y, 1.15, { dead: true });
+        hero(240 + t * 85, FLOOR_Y, 2.15, 1, true);
       },
     },
     {
       text: "\"Brother! You came for me!\"",
       draw: (t) => {
-        hero(860, FLOOR_Y, 2.2, -1, false, brotherTheme());
-        drawCage(860, ease((t - 1.2) / 1.5));
-        hero(500, FLOOR_Y, 3, 1, false);
+        hero(840, FLOOR_Y, 1.6, -1, false, brotherTheme());
+        drawCage(840, ease((t - 1.2) / 1.5));
+        hero(520, FLOOR_Y, 2.15, 1, false);
       },
     },
     {
       text: "At last, the two of you are together again.",
       draw: (t) => {
         const k = ease(t / 2);
-        hero(500 + 100 * k, FLOOR_Y, 3, 1, k < 1);
-        hero(860 - 170 * k, FLOOR_Y, 2.2, -1, k < 1, brotherTheme());
-        if (k >= 1) drawText("♥", 0, FLOOR_Y - 150 - Math.sin(clock * 3) * 8, 60, [1, 0.4, 0.55], "center", W);
+        hero(520 + 85 * k, FLOOR_Y, 2.15, 1, k < 1);
+        hero(840 - 150 * k, FLOOR_Y, 1.6, -1, k < 1, brotherTheme());
+        if (k >= 1) drawText("♥", 0, FLOOR_Y - 115 - Math.sin(clock * 3) * 6, 44, [1, 0.4, 0.55], "center", W);
       },
     },
     {
       text: "And so you walked home, side by side.  THE END",
       draw: (t) => {
-        hero(420 + t * 150, FLOOR_Y, 3, 1, true);
-        hero(320 + t * 150, FLOOR_Y, 2.2, 1, true, brotherTheme());
+        hero(450 + t * 140, FLOOR_Y, 2.15, 1, true);
+        hero(370 + t * 140, FLOOR_Y, 1.6, 1, true, brotherTheme());
       },
     },
   ];
@@ -2737,8 +2973,7 @@
     drawFloor();
     slide.draw(scene.t);
     resetTf();
-    drawText(slide.text, 0, 130, 34, [1, 0.94, 0.85], "center", W);
-    drawText("Press SPACE or click to continue", 0, 690, 17, [0.85, 0.8, 0.95], "center", W);
+    drawText(slide.text, 0, 120, 28, [1, 0.94, 0.85], "center", W);
   }
 
   canvas.addEventListener("click", () => {
@@ -3580,52 +3815,68 @@
   blockLayer.height = H;
   const blockCtx = blockLayer.getContext("2d");
   let blocksDirty = true;
+  let dynTiles = [];
+
+  const doorGlowSprite = (() => {
+    const c = document.createElement("canvas");
+    c.width = 96;
+    c.height = 96;
+    const gctx = c.getContext("2d");
+    const grad = gctx.createRadialGradient(48, 48, 4, 48, 48, 44);
+    grad.addColorStop(0, rgba(1.0, 0.85, 0.35, 0.45));
+    grad.addColorStop(1, rgba(1.0, 0.6, 0.15, 0));
+    gctx.fillStyle = grad;
+    gctx.beginPath();
+    gctx.arc(48, 48, 44, 0, Math.PI * 2);
+    gctx.fill();
+    return c;
+  })();
 
   function paintBackdrop(pal) {
     const c = document.createElement("canvas");
     c.width = W + PAD * 2;
     c.height = H + PAD * 2;
-    const ctx = c.getContext("2d");
-    ctx.translate(PAD, PAD);
-    const grad = ctx.createLinearGradient(0, -20, 0, H + 20);
+    const bctx = c.getContext("2d", { alpha: false });
+    bctx.translate(PAD, PAD);
+    const grad = bctx.createLinearGradient(0, -20, 0, H + 20);
     grad.addColorStop(0, rgba(pal.top[0], pal.top[1], pal.top[2]));
     grad.addColorStop(0.55, rgba(pal.mid[0], pal.mid[1], pal.mid[2]));
     grad.addColorStop(1, rgba(pal.bot[0], pal.bot[1], pal.bot[2]));
-    ctx.fillStyle = grad;
-    ctx.fillRect(-20, -20, W + 40, H + 40);
+    bctx.fillStyle = grad;
+    bctx.fillRect(-20, -20, W + 40, H + 40);
 
     const moonX = W * 0.78;
     const moonY = 148;
-    const moonGlow = ctx.createRadialGradient(moonX, moonY, 18, moonX, moonY, 170);
+    const moonGlow = bctx.createRadialGradient(moonX, moonY, 18, moonX, moonY, 170);
     moonGlow.addColorStop(0, rgba(1.0, 0.35, 0.28, 0.24));
     moonGlow.addColorStop(0.5, rgba(0.8, 0.18, 0.35, 0.08));
     moonGlow.addColorStop(1, rgba(0, 0, 0, 0));
-    ctx.fillStyle = moonGlow;
-    ctx.beginPath();
-    ctx.arc(moonX, moonY, 170, 0, Math.PI * 2);
-    ctx.fill();
+    bctx.fillStyle = moonGlow;
+    bctx.beginPath();
+    bctx.arc(moonX, moonY, 170, 0, Math.PI * 2);
+    bctx.fill();
 
-    ctx.fillStyle = rgba(1.0, 0.45, 0.35, 0.22);
-    ctx.beginPath();
-    ctx.arc(moonX, moonY, 44, 0, Math.PI * 2);
-    ctx.fill();
+    bctx.fillStyle = rgba(1.0, 0.45, 0.35, 0.22);
+    bctx.beginPath();
+    bctx.arc(moonX, moonY, 44, 0, Math.PI * 2);
+    bctx.fill();
 
-    ctx.fillStyle = rgba(pal.spire[0], pal.spire[1], pal.spire[2], 0.52);
+    bctx.fillStyle = rgba(pal.spire[0], pal.spire[1], pal.spire[2], 0.52);
     for (let i = 0; i < 14; i++) {
       const x = i * 96 - 12;
       const hh = 150 + ((i * 67) % 190);
-      ctx.fillRect(x, H - hh, 68, hh);
-      ctx.beginPath();
-      ctx.moveTo(x + 12, H - hh);
-      ctx.lineTo(x + 34, H - hh - 42);
-      ctx.lineTo(x + 56, H - hh);
-      ctx.closePath();
-      ctx.fill();
+      bctx.fillRect(x, H - hh, 68, hh);
+      bctx.beginPath();
+      bctx.moveTo(x + 12, H - hh);
+      bctx.lineTo(x + 34, H - hh - 42);
+      bctx.lineTo(x + 56, H - hh);
+      bctx.closePath();
+      bctx.fill();
 
       if (i % 2 === 0) {
-        ctx.fillStyle = rgba(1.0, 0.55, 0.25, 0.16);
-        ctx.fillRect(x + 29, H - hh + 28, 10, 22);
-        ctx.fillStyle = rgba(pal.spire[0], pal.spire[1], pal.spire[2], 0.52);
+        bctx.fillStyle = rgba(1.0, 0.55, 0.25, 0.16);
+        bctx.fillRect(x + 29, H - hh + 28, 10, 22);
+        bctx.fillStyle = rgba(pal.spire[0], pal.spire[1], pal.spire[2], 0.52);
       }
     }
     return c;
@@ -3658,35 +3909,35 @@
     return c === "#" || c === "f";
   }
 
-  function drawBlock(ctx, px, py, x, y) {
+  function drawBlock(bctx, px, py, x, y) {
     const pal = level ? PALETTES[level.palette % PALETTES.length] : PALETTES[0];
-    ctx.fillStyle = rgba(0.16, 0.11, 0.25);
-    ctx.fillRect(px, py, TS, TS);
+    bctx.fillStyle = rgba(0.16, 0.11, 0.25);
+    bctx.fillRect(px, py, TS, TS);
 
-    ctx.fillStyle = rgba(0.22, 0.15, 0.33, 0.65);
-    ctx.fillRect(px + 1, py + 1, TS - 2, TS - 2);
+    bctx.fillStyle = rgba(0.22, 0.15, 0.33, 0.65);
+    bctx.fillRect(px + 1, py + 1, TS - 2, TS - 2);
 
-    ctx.strokeStyle = rgba(0.09, 0.06, 0.15);
-    ctx.lineWidth = 1.0;
-    ctx.beginPath();
-    ctx.moveTo(px, py + 15.5);
-    ctx.lineTo(px + TS, py + 15.5);
+    bctx.strokeStyle = rgba(0.09, 0.06, 0.15);
+    bctx.lineWidth = 1.0;
+    bctx.beginPath();
+    bctx.moveTo(px, py + 15.5);
+    bctx.lineTo(px + TS, py + 15.5);
     const vx = y % 2 === 0 ? 8.0 : 24.0;
-    ctx.moveTo(px + vx, py);
-    ctx.lineTo(px + vx, py + 15.5);
-    ctx.moveTo(px + TS - vx, py + 15.5);
-    ctx.lineTo(px + TS - vx, py + TS);
-    ctx.stroke();
+    bctx.moveTo(px + vx, py);
+    bctx.lineTo(px + vx, py + 15.5);
+    bctx.moveTo(px + TS - vx, py + 15.5);
+    bctx.lineTo(px + TS - vx, py + TS);
+    bctx.stroke();
 
     if (!solidVis(x, y - 1)) {
-      ctx.fillStyle = rgba(pal.trim[0], pal.trim[1], pal.trim[2], 0.92);
-      ctx.fillRect(px, py, TS, 4);
-      ctx.fillStyle = rgba(pal.trim[0] * 0.6, pal.trim[1] * 0.6, pal.trim[2] * 0.6, 0.8);
-      ctx.fillRect(px, py + 4, TS, 2);
+      bctx.fillStyle = rgba(pal.trim[0], pal.trim[1], pal.trim[2], 0.92);
+      bctx.fillRect(px, py, TS, 4);
+      bctx.fillStyle = rgba(pal.trim[0] * 0.6, pal.trim[1] * 0.6, pal.trim[2] * 0.6, 0.8);
+      bctx.fillRect(px, py + 4, TS, 2);
     }
     if (!solidVis(x, y + 1)) {
-      ctx.fillStyle = rgba(0.07, 0.04, 0.12);
-      ctx.fillRect(px, py + TS - 3, TS, 3);
+      bctx.fillStyle = rgba(0.07, 0.04, 0.12);
+      bctx.fillRect(px, py + TS - 3, TS, 3);
     }
   }
 
@@ -3805,13 +4056,8 @@
 
   function drawDoor(px, py) {
     const pulse = 0.5 + 0.5 * Math.sin(clock * 3.5);
-    const glow = ctx.createRadialGradient(px + 16, py + 16, 4, px + 16, py + 16, 34 + pulse * 6);
-    glow.addColorStop(0, rgba(1.0, 0.85, 0.35, 0.42));
-    glow.addColorStop(1, rgba(1.0, 0.6, 0.15, 0));
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(px + 16, py + 16, 36 + pulse * 6, 0, Math.PI * 2);
-    ctx.fill();
+    const glowRad = 36 + pulse * 6;
+    ctx.drawImage(doorGlowSprite, px + 16 - glowRad, py + 16 - glowRad, glowRad * 2, glowRad * 2);
 
     ctx.fillStyle = rgba(0.32, 0.19, 0.14);
     ctx.beginPath();
@@ -3948,9 +4194,17 @@
 
   function paintBlocks() {
     blockCtx.clearRect(0, 0, W, H);
+    dynTiles = [];
     for (let y = 0; y < ROWS; y++) {
       for (let x = 0; x < COLS; x++) {
-        if (grid[y][x] === "#") drawBlock(blockCtx, x * TS, y * TS, x, y);
+        const c = grid[y][x];
+        const px = x * TS;
+        const py = y * TS;
+        if (c === "#") {
+          drawBlock(blockCtx, px, py, x, y);
+        } else if (c === "^" || c === "v" || c === "~" || c === "E" || c === "=") {
+          dynTiles.push({ x, y, c, px, py, key: cellKey(x, y) });
+        }
       }
     }
     blocksDirty = false;
@@ -3959,23 +4213,13 @@
   function drawTiles() {
     if (blocksDirty) paintBlocks();
     ctx.drawImage(blockLayer, 0, 0);
-    for (let y = 0; y < ROWS; y++) {
-      for (let x = 0; x < COLS; x++) {
-        const c = grid[y][x];
-        const px = x * TS;
-        const py = y * TS;
-        if (c === "^") {
-          drawSpike(px, py, 0);
-        } else if (c === "v") {
-          drawSpike(px, py, 1);
-        } else if (c === "~") {
-          drawLava(px, py, x);
-        } else if (c === "E") {
-          drawDoor(px, py);
-        } else if (c === "=") {
-          drawSpring(px, py, cellKey(x, y));
-        }
-      }
+    for (let i = 0; i < dynTiles.length; i++) {
+      const t = dynTiles[i];
+      if (t.c === "^") drawSpike(t.px, t.py, 0);
+      else if (t.c === "v") drawSpike(t.px, t.py, 1);
+      else if (t.c === "~") drawLava(t.px, t.py, t.x);
+      else if (t.c === "E") drawDoor(t.px, t.py);
+      else if (t.c === "=") drawSpring(t.px, t.py, t.key);
     }
     for (const f of crumbles.values()) {
       drawCrumble(f.x * TS, f.y * TS, f);
@@ -4253,10 +4497,10 @@
     // Glowing obsidian showcase pedestal under hero in center of main menu
     const pedX = W / 2.0;
     const pedY = 536.0;
-    const glow = ctx.createRadialGradient(pedX, pedY - 35, 10, pedX, pedY - 35, 150);
-    glow.addColorStop(0, rgba(0.45, 0.85, 1.0, 0.18));
-    glow.addColorStop(1, rgba(0, 0, 0, 0));
-    ctx.fillStyle = glow;
+    const glowGrad = ctx.createRadialGradient(pedX, pedY - 35, 10, pedX, pedY - 35, 150);
+    glowGrad.addColorStop(0, rgba(0.45, 0.85, 1.0, 0.18));
+    glowGrad.addColorStop(1, rgba(0, 0, 0, 0));
+    ctx.fillStyle = glowGrad;
     ctx.beginPath();
     ctx.arc(pedX, pedY - 35, 150, 0, Math.PI * 2);
     ctx.fill();
@@ -4335,7 +4579,7 @@
   }
 
   // --------------------------------------------------------------------------
-  // Main loop
+  // Main loop (targets smooth 60+ FPS with no artificial cap)
   // --------------------------------------------------------------------------
   let lastTs = performance.now();
 

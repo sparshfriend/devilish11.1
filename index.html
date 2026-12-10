@@ -108,14 +108,13 @@
       font-weight: 700;
       border-radius: 8px;
       border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(24, 12, 44, 0.82);
+      background: rgba(24, 12, 44, 0.90);
       color: #ede2ff;
       cursor: pointer;
-      backdrop-filter: blur(4px);
       transition: background 0.12s, border-color 0.12s;
     }
     .menu-sec-btn:hover {
-      background: rgba(54, 28, 92, 0.92);
+      background: rgba(54, 28, 92, 0.95);
       border-color: #6ce5ff;
     }
     .menu-bottom-card {
@@ -127,11 +126,10 @@
       align-items: center;
       padding: 9px 18px;
       border-radius: 10px;
-      background: rgba(15, 7, 28, 0.78);
+      background: rgba(15, 7, 28, 0.88);
       border: 1px solid rgba(255, 255, 255, 0.14);
       font-size: 13px;
       color: #d9c8f4;
-      backdrop-filter: blur(4px);
     }
     .menu-stat strong {
       color: #6ce5ff;
@@ -592,7 +590,7 @@
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-label">Sound Effects</div>
+            <div class="setting-label">Sound &amp; Music</div>
             <div class="setting-sub" id="settings-sound-sub">Enabled</div>
           </div>
           <button id="settings-sound-btn" class="order-btn" type="button">Mute / Unmute</button>
@@ -684,7 +682,7 @@
       </div>
     </div>
 
-        <!-- Timer Changer Modal -->
+    <!-- Timer Changer Modal -->
     <div id="timer-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="timer-title">
       <div class="modal-box">
         <h2 id="timer-title">SESSION TIMER</h2>
@@ -725,12 +723,11 @@
       </div>
     </div>
 
-
     <!-- Emergency Pause Overlay -->
     <div id="pause-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="pause-title">
       <div class="modal-box">
         <h2 id="pause-title" style="color: #ffd35c;">GAME PAUSED</h2>
-        <p>Gameplay and the 10-minute session timer are paused.</p>
+        <p>Gameplay and the session timer are paused.</p>
         <div class="modal-btn-row" style="flex-direction: column;">
           <button id="pause-resume-btn" class="modal-btn primary" type="button">Resume</button>
           <button id="pause-restart-btn" class="modal-btn" type="button">Restart Level</button>
@@ -739,11 +736,11 @@
       </div>
     </div>
 
-    <!-- 10-Minute Time Limit Lock Overlay (Passcode 1000) -->
+    <!-- Time Limit Lock Overlay -->
     <div id="lock-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="lock-title">
       <div class="modal-box">
         <h2 id="lock-title">TIME LIMIT REACHED</h2>
-        <p>10 minutes of play elapsed. Enter passcode to unlock.</p>
+        <p>Session time elapsed. Enter passcode to unlock.</p>
         <input id="passcode-input" type="password" inputmode="numeric" maxlength="12" placeholder="Passcode" autocomplete="off" />
         <button id="unlock-btn" class="modal-btn primary" style="width: 100%;" type="button">Unlock</button>
         <button id="lock-menu-btn" class="modal-btn" style="width: 100%; margin-top: 8px;" type="button">Main Menu</button>
@@ -751,6 +748,6 @@
       </div>
     </div>
   </div>
-  <script src="game.js?v=2"></script>
+  <script src="game.js?v=3"></script>
 </body>
 </html>
