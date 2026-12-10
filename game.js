@@ -111,6 +111,21 @@
   const settingsSoundBtn = document.getElementById("settings-sound-btn");
   const settingsResetStats = document.getElementById("settings-reset-stats");
   const settingsCloseBtn = document.getElementById("settings-close-btn");
+  const musicOpenBtn = document.getElementById("music-open-btn");
+  const musicOverlay = document.getElementById("music-overlay");
+  const musicLevelTab = document.getElementById("music-level-tab");
+  const musicBossTab = document.getElementById("music-boss-tab");
+  const musicTrackSelect = document.getElementById("music-track");
+  const musicStartInput = document.getElementById("music-start");
+  const musicEndInput = document.getElementById("music-end");
+  const musicStartValue = document.getElementById("music-start-value");
+  const musicEndValue = document.getElementById("music-end-value");
+  const musicVolumeInput = document.getElementById("music-volume");
+  const musicVolumeValue = document.getElementById("music-volume-value");
+  const musicPreviewBtn = document.getElementById("music-preview-btn");
+  const musicStopBtn = document.getElementById("music-stop-btn");
+  const musicCloseBtn = document.getElementById("music-close-btn");
+  const musicStatus = document.getElementById("music-status");
 
   const controlsOverlay = document.getElementById("controls-overlay");
   const controlsCloseBtn = document.getElementById("controls-close-btn");
@@ -206,6 +221,7 @@
   let orderModalOpen = false;
   let orderContext = "play"; // "play" | "settings"
   let settingsModalOpen = false;
+  let musicModalOpen = false;
   let controlsModalOpen = false;
   let tuningOverlay = null;
   let timerModalOpen = false;
@@ -599,7 +615,9 @@
     const mode = musicMode();
     const now = audioCtx.currentTime;
     const isBoss = mode === "boss1" || mode === "boss2";
-    const target = !mode ? 0.0 : isPaused ? 0.08 : isAnyModalOpen() ? 0.18 : isBoss ? 0.65 : mode.startsWith("level") ? 0.50 : mode.startsWith("scene") ? 0.48 : 0.36;
+    syncCustomMusicToGame();
+    const customTrackActive = customMusicGroup !== null && !customMusicAudio.paused;
+    const target = customTrackActive ? 0.0 : !mode ? 0.0 : isPaused ? 0.08 : isAnyModalOpen() ? 0.18 : isBoss ? 0.65 : mode.startsWith("level") ? 0.50 : mode.startsWith("scene") ? 0.48 : 0.36;
     music.gain.gain.setTargetAtTime(target, now, 0.12);
     if (mode !== music.mode) {
       music.mode = mode;
@@ -636,6 +654,196 @@
     music.sixteenth = 0.12;
     music.timer = setInterval(musicTick, 30);
   }
+
+  // User-selectable MP3 soundtrack. Level and boss settings are stored separately.
+  const CUSTOM_TRACKS = {
+    "01. Vitality.mp3": { title: "01. Vitality", duration: 227.239 },
+    "02. Apropos.mp3": { title: "02. Apropos", duration: 326.296 },
+    "03. Epitomize.mp3": { title: "03. Epitomize", duration: 260.624 },
+  };
+  const CUSTOM_MUSIC_KEY = "devilish_custom_music_v1";
+  const customMusicAudio = new Audio();
+  customMusicAudio.preload = "auto";
+  customMusicAudio.loop = false;
+  let customMusicSettings = loadCustomMusicSettings();
+  let customMusicGroup = null;
+  let customMusicPreview = false;
+  let customMusicLastGroup = null;
+
+  function defaultCustomMusicSettings() {
+    return {
+      levels: { track: "01. Vitality.mp3", start: 0, end: 227.239 },
+      boss: { track: "03. Epitomize.mp3", start: 0, end: 260.624 },
+      volume: 0.75,
+    };
+  }
+
+  function loadCustomMusicSettings() {
+    const defaults = defaultCustomMusicSettings();
+    try {
+      const saved = JSON.parse(localStorage.getItem(CUSTOM_MUSIC_KEY) || "null");
+      if (!saved || typeof saved !== "object") return defaults;
+      for (const group of ["levels", "boss"]) {
+        const value = saved[group] || {};
+        const track = CUSTOM_TRACKS[value.track] ? value.track : defaults[group].track;
+        const duration = CUSTOM_TRACKS[track].duration;
+        const start = clamp(Number(value.start) || 0, 0, duration - 1);
+        const end = clamp(Number(value.end) || duration, start + 1, duration);
+        defaults[group] = { track, start, end };
+      }
+      defaults.volume = clamp(Number(saved.volume ?? defaults.volume), 0, 1);
+    } catch (_) {}
+    return defaults;
+  }
+
+  function saveCustomMusicSettings() {
+    try { localStorage.setItem(CUSTOM_MUSIC_KEY, JSON.stringify(customMusicSettings)); } catch (_) {}
+  }
+
+  function customMusicConfig(group) {
+    return customMusicSettings[group === "boss" ? "boss" : "levels"];
+  }
+
+  function stopCustomMusic() {
+    customMusicAudio.pause();
+    customMusicAudio.currentTime = 0;
+    customMusicGroup = null;
+    customMusicPreview = false;
+  }
+
+  function playCustomMusic(group, restart = false, preview = false) {
+    const config = customMusicConfig(group);
+    if (!config || !CUSTOM_TRACKS[config.track]) return;
+    const src = "audio/" + encodeURIComponent(config.track).replace(/%20/g, "%20");
+    if (customMusicAudio.getAttribute("src") !== src) customMusicAudio.src = src;
+    if (restart || customMusicGroup !== group || customMusicPreview !== preview) {
+      try { customMusicAudio.currentTime = config.start; } catch (_) {}
+    }
+    customMusicGroup = group;
+    customMusicPreview = preview;
+    customMusicAudio.volume = isMuted ? 0 : customMusicSettings.volume;
+    customMusicAudio.ontimeupdate = () => {
+      const activeConfig = customMusicPreview ? customMusicConfig(group) : customMusicConfig(customMusicGroup);
+      if (activeConfig && customMusicAudio.currentTime >= activeConfig.end - 0.04) {
+        customMusicAudio.currentTime = activeConfig.start;
+        if (customMusicAudio.paused) customMusicAudio.play().catch(() => {});
+      }
+    };
+    customMusicAudio.play().catch(() => {
+      if (musicStatus) musicStatus.textContent = "Tap Preview or start the game to allow browser audio playback.";
+    });
+  }
+
+  function syncCustomMusicToGame() {
+    if (customMusicPreview) return;
+    const desiredGroup = state === State.BOSS ? "boss" :
+      (state === State.PLAY || state === State.DEAD || state === State.WON) ? "levels" : null;
+
+    if (isPaused || isLocked || lockShown || !desiredGroup) {
+      if (!customMusicAudio.paused) customMusicAudio.pause();
+      if (!desiredGroup) customMusicGroup = null;
+      return;
+    }
+    if (desiredGroup !== customMusicGroup) {
+      playCustomMusic(desiredGroup, true, false);
+    } else if (customMusicAudio.paused) {
+      customMusicAudio.volume = isMuted ? 0 : customMusicSettings.volume;
+      customMusicAudio.play().catch(() => {});
+    }
+  }
+
+  function formatMusicTime(seconds) {
+    const value = Math.max(0, Math.floor(Number(seconds) || 0));
+    return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
+  }
+
+  function currentMusicTab() {
+    return musicBossTab.classList.contains("primary") ? "boss" : "levels";
+  }
+
+  function refreshMusicEditor() {
+    const group = currentMusicTab();
+    const config = customMusicConfig(group);
+    const duration = CUSTOM_TRACKS[config.track].duration;
+    musicTrackSelect.value = config.track;
+    musicStartInput.max = String(Math.floor(duration));
+    musicEndInput.max = String(Math.floor(duration));
+    musicStartInput.value = String(Math.floor(config.start));
+    musicEndInput.value = String(Math.max(Math.floor(config.start) + 1, Math.floor(config.end)));
+    musicVolumeInput.value = String(Math.round(customMusicSettings.volume * 100));
+    musicStartValue.textContent = formatMusicTime(musicStartInput.value);
+    musicEndValue.textContent = formatMusicTime(musicEndInput.value);
+    musicVolumeValue.textContent = `${musicVolumeInput.value}%`;
+    musicStatus.textContent = "";
+  }
+
+  function openMusicSettings() {
+    ensureAudio();
+    musicModalOpen = true;
+    customMusicPreview = false;
+    refreshMusicEditor();
+    musicOverlay.classList.add("active");
+    syncMenuChrome();
+  }
+
+  function closeMusicSettings() {
+    musicModalOpen = false;
+    musicOverlay.classList.remove("active");
+    customMusicPreview = false;
+    syncCustomMusicToGame();
+    syncMenuChrome();
+  }
+
+  function updateMusicEditorFromControls() {
+    const group = currentMusicTab();
+    const track = musicTrackSelect.value;
+    const duration = CUSTOM_TRACKS[track].duration;
+    let start = clamp(Number(musicStartInput.value), 0, duration - 1);
+    let end = clamp(Number(musicEndInput.value), start + 1, duration);
+    if (end <= start) end = Math.min(duration, start + 1);
+    customMusicSettings[group] = { track, start, end };
+    customMusicSettings.volume = clamp(Number(musicVolumeInput.value) / 100, 0, 1);
+    musicStartValue.textContent = formatMusicTime(start);
+    musicEndValue.textContent = formatMusicTime(end);
+    musicVolumeValue.textContent = `${Math.round(customMusicSettings.volume * 100)}%`;
+    saveCustomMusicSettings();
+    customMusicAudio.volume = isMuted ? 0 : customMusicSettings.volume;
+  }
+
+  musicOpenBtn.addEventListener("click", openMusicSettings);
+  musicCloseBtn.addEventListener("click", closeMusicSettings);
+  musicLevelTab.addEventListener("click", () => {
+    musicLevelTab.classList.add("primary");
+    musicBossTab.classList.remove("primary");
+    refreshMusicEditor();
+  });
+  musicBossTab.addEventListener("click", () => {
+    musicBossTab.classList.add("primary");
+    musicLevelTab.classList.remove("primary");
+    refreshMusicEditor();
+  });
+  musicTrackSelect.addEventListener("change", () => {
+    const group = currentMusicTab();
+    const track = musicTrackSelect.value;
+    const duration = CUSTOM_TRACKS[track].duration;
+    customMusicSettings[group] = { track, start: 0, end: duration };
+    refreshMusicEditor();
+    saveCustomMusicSettings();
+  });
+  [musicStartInput, musicEndInput, musicVolumeInput].forEach((input) => {
+    input.addEventListener("input", updateMusicEditorFromControls);
+    input.addEventListener("change", updateMusicEditorFromControls);
+  });
+  musicPreviewBtn.addEventListener("click", () => {
+    updateMusicEditorFromControls();
+    ensureAudio();
+    playCustomMusic(currentMusicTab(), true, true);
+    musicStatus.textContent = "Previewing the selected section on repeat.";
+  });
+  musicStopBtn.addEventListener("click", () => {
+    stopCustomMusic();
+    musicStatus.textContent = "Music stopped.";
+  });
 
   function playSfx(name) {
     if (isMuted || !audioCtx || !sfxBuffers[name]) return;
@@ -1180,7 +1388,7 @@
   // UI & Overlay Helpers
   // --------------------------------------------------------------------------
   function isAnyModalOpen() {
-    return lockShown || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || controlsModalOpen || timerModalOpen || shiftModalOpen || tuningOverlay !== null;
+    return lockShown || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || musicModalOpen || controlsModalOpen || timerModalOpen || shiftModalOpen || tuningOverlay !== null;
   }
 
   function isDefaultOrder() {
@@ -1268,6 +1476,9 @@
   }
 
   function startRunFromOrder() {
+    // A new run always begins the selected level soundtrack at its saved start point.
+    stopCustomMusic();
+    customMusicLastGroup = null;
     // fresh session timer every time a run starts from the main menu
     if (!isLocked) {
       limitTime = 0.0;
@@ -1499,6 +1710,7 @@
     isMuted = !isMuted;
     localStorage.setItem(STORAGE_MUTE_KEY, isMuted ? "1" : "0");
     if (masterGain) masterGain.gain.value = isMuted ? 0.0 : 0.65;
+    customMusicAudio.volume = isMuted ? 0 : customMusicSettings.volume;
     syncMenuChrome();
   });
   settingsResetStats.addEventListener("click", () => {
@@ -1692,6 +1904,8 @@
     saveSessionTime();
     keys.clear();
     pauseOverlay.classList.toggle("active", isPaused);
+    if (isPaused) customMusicAudio.pause();
+    else syncCustomMusicToGame();
     syncMenuChrome();
   }
 
@@ -3301,7 +3515,7 @@
       return;
     }
 
-    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !controlsModalOpen && !timerModalOpen && !shiftModalOpen) {
+    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !musicModalOpen && !controlsModalOpen && !timerModalOpen && !shiftModalOpen) {
       e.preventDefault();
       togglePause();
       return;
@@ -3323,6 +3537,7 @@
         else if (playPassOpen) closePlayPassGate();
         else if (orderModalOpen) closeOrderModal();
         else if (settingsModalOpen) closeSettings();
+        else if (musicModalOpen) closeMusicSettings();
         else if (controlsModalOpen) closeControls();
         else closeTuning();
       }

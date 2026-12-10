@@ -496,6 +496,14 @@
     #ed-status { color: #9de8ff; min-width: 40px; }
     #stage.editing canvas#game { position: absolute; bottom: 0; left: 11%; width: 78%; height: 78%; touch-action: none; cursor: crosshair; }
     #stage.editing #cam-panel { display: none; }
+
+    .music-modal { width: min(92%, 540px); max-height: 92%; overflow-y: auto; }
+    .music-tabs { display:flex; gap:10px; justify-content:center; margin: 0 0 12px; }
+    .music-tabs button { min-width: 130px; }
+    .music-help { text-align:center; margin-bottom:14px; line-height:1.5; }
+    .music-setting-row { align-items:center; }
+    .music-select { max-width: 210px; width: 48%; padding:8px; border-radius:6px; background:#0d0717; color:#fff; border:1px solid rgba(255,255,255,.25); }
+    .music-actions { flex-wrap:wrap; }
   </style>
 </head>
 <body>
@@ -512,6 +520,7 @@
         <button id="play-btn" type="button">PLAY</button>
         <div class="menu-actions">
           <button id="settings-open-btn" class="menu-sec-btn" type="button">Settings</button>
+          <button id="music-open-btn" class="menu-sec-btn" type="button">Music</button>
           <button id="controls-open-btn" class="menu-sec-btn" type="button">Controls</button>
           <button id="menu-cam-btn" class="menu-sec-btn" type="button">Hand Cam</button>
           <button id="camctl-open-btn" class="menu-sec-btn" type="button">Camera Control</button>
@@ -605,6 +614,47 @@
         <div class="modal-btn-row" style="margin-top: 18px;">
           <button id="settings-close-btn" class="modal-btn primary" type="button">Done</button>
         </div>
+      </div>
+    </div>
+
+
+
+    <!-- Music Settings Modal -->
+    <div id="music-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="music-title">
+      <div class="wide-modal music-modal">
+        <h2 id="music-title">Music Settings</h2>
+        <div class="music-tabs">
+          <button id="music-level-tab" class="order-btn primary" type="button">Levels</button>
+          <button id="music-boss-tab" class="order-btn" type="button">Boss Fight</button>
+        </div>
+        <p class="setting-sub music-help">Choose a track and the exact section to loop. Level and boss music have separate settings.</p>
+        <div class="setting-row music-setting-row">
+          <div><div class="setting-label">Music file</div><div class="setting-sub">Select one of your uploaded tracks</div></div>
+          <select id="music-track" class="music-select">
+            <option value="01. Vitality.mp3">01. Vitality</option>
+            <option value="02. Apropos.mp3">02. Apropos</option>
+            <option value="03. Epitomize.mp3">03. Epitomize</option>
+          </select>
+        </div>
+        <div class="slider-row">
+          <label for="music-start">Start position <output id="music-start-value">0:00</output></label>
+          <input id="music-start" type="range" min="0" max="227" step="1" value="0" />
+        </div>
+        <div class="slider-row">
+          <label for="music-end">End position <output id="music-end-value">3:47</output></label>
+          <input id="music-end" type="range" min="1" max="227" step="1" value="227" />
+        </div>
+        <p class="slider-note">The selected section repeats from its start when it reaches the end. Use Preview to test it.</p>
+        <div class="slider-row">
+          <label for="music-volume">Music volume <output id="music-volume-value">75%</output></label>
+          <input id="music-volume" type="range" min="0" max="100" step="1" value="75" />
+        </div>
+        <div class="modal-btn-row music-actions">
+          <button id="music-preview-btn" class="modal-btn" type="button">Preview section</button>
+          <button id="music-stop-btn" class="modal-btn" type="button">Stop</button>
+          <button id="music-close-btn" class="modal-btn primary" type="button">Done</button>
+        </div>
+        <div id="music-status" class="err-msg" aria-live="polite"></div>
       </div>
     </div>
 
@@ -748,6 +798,6 @@
       </div>
     </div>
   </div>
-  <script src="game.js?v=3"></script>
+  <script src="game.js?v=4"></script>
 </body>
 </html>
