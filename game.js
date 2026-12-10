@@ -25,10 +25,10 @@
   const STORAGE_CLEARS_KEY = "devilish_clears";
 
   // Gesture controls (Webcam + MediaPipe HandLandmarker + local fallback)
-  const GESTURE_RAMP = 0.105;
-  const GESTURE_HOLD_GRACE = 0.30;
+  const GESTURE_RAMP = 0.07;
+  const GESTURE_HOLD_GRACE = 0.22;
   const GESTURE_TIMEOUT = 0.90;
-  const GESTURE_ALPHA = 0.62;
+  const GESTURE_ALPHA = 0.88;
 
   // Player tuning (bigger hero + consistent full-height jump on every tap)
   const PW = 25.0;
@@ -324,10 +324,164 @@
       sfxBuffers.boing = makeSfxBuffer(audioCtx, 180, 900, 0.3, 0.35, 1, 0.0);
       sfxBuffers.vanish = makeSfxBuffer(audioCtx, 300, 90, 0.15, 0.25, 1, 0.6);
       sfxBuffers.respawn = makeSfxBuffer(audioCtx, 420, 760, 0.14, 0.2, 1, 0.0);
+      startMusic();
     }
     if (audioCtx && audioCtx.state === "suspended") {
       audioCtx.resume();
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // Procedural music: levels / boss fights (intense) / animations
+  // --------------------------------------------------------------------------
+  const music = { gain: null, timer: null, mode: null, step: 0, nextT: 0, noise: null, shaper: null };
+
+  function mFreq(m) {
+    return 440 * Math.pow(2, (m - 69) / 12);
+  }
+  function mTone(midi, t, dur, type, vol, lp) {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = type;
+    o.frequency.value = mFreq(midi);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    let out = o;
+    if (lp) {
+      const f = audioCtx.createBiquadFilter();
+      f.type = "lowpass";
+      f.frequency.value = lp;
+      o.connect(f);
+      out = f;
+    }
+    out.connect(g);
+    g.connect(music.gain);
+    o.start(t);
+    o.stop(t + dur + 0.05);
+  }
+  function mKick(t, vol) {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.frequency.setValueAtTime(160, t);
+    o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+    o.connect(g);
+    g.connect(music.gain);
+    o.start(t);
+    o.stop(t + 0.2);
+  }
+  function mNoise(t, dur, vol, hp) {
+    if (!music.noise) {
+      const len = audioCtx.sampleRate;
+      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      music.noise = buf;
+    }
+    const s = audioCtx.createBufferSource();
+    s.buffer = music.noise;
+    const f = audioCtx.createBiquadFilter();
+    f.type = "highpass";
+    f.frequency.value = hp;
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f);
+    f.connect(g);
+    g.connect(music.gain);
+    s.start(t);
+    s.stop(t + dur + 0.02);
+  }
+
+  function musicMode() {
+    if (isLocked || lockShown) return null;
+    if (state === State.BOSS) return "boss";
+    if (state === State.SCENE || state === State.TITLE || state === State.END) return "scene";
+    if (state === State.PLAY || state === State.DEAD || state === State.WON) return "level";
+    return null;
+  }
+
+  function bossIntensity() {
+    if (!boss) return 0.0;
+    const prog = clamp(boss.dodged / Math.max(1, boss.total), 0, 1);
+    const lost = clamp(3 - (boss.hearts || 0), 0, 3) * 0.08;
+    return clamp(prog + lost, 0, 1);
+  }
+
+  // one 16th-note step of music
+  function musicStep(mode, s, t) {
+    const bar = Math.floor(s / 16) % 4;
+    const st = s % 16;
+    if (mode === "level") {
+      const root = 33 + [0, 5, 7, 3][levelIdx >= 0 ? levelIdx % 4 : 0]; // A1-based, varies by level
+      const prog = [0, 3, 5, 7][bar];
+      const r = root + prog;
+      if ([0, 3, 6, 8, 11, 14].includes(st)) mTone(r + (st === 8 ? 12 : 0), t, 0.16, "sawtooth", 0.16, 520);
+      if (st % 4 === 0) mKick(t, 0.55);
+      if (st === 4 || st === 12) mNoise(t, 0.12, 0.22, 1500);
+      if (st % 2 === 0) mNoise(t, 0.03, 0.07, 7000);
+      const arp = [0, 7, 12, 7, 3, 10, 12, 15][st % 8];
+      mTone(r + 24 + arp, t, 0.11, "square", 0.045, 2400);
+    } else if (mode === "boss") {
+      const k = bossIntensity();
+      const r = 31 + [0, 1, 0, 6][bar]; // dark: minor, flat-2, tritone
+      mTone(r + (st % 4 === 2 ? 12 : 0), t, 0.1, "sawtooth", 0.2, 900 + k * 800);
+      if (st % 4 === 0 || (k > 0.4 && st === 10)) mKick(t, 0.75);
+      if (st === 4 || st === 12) mNoise(t, 0.15, 0.32, 1200);
+      if (k > 0.7 && bar === 3 && st >= 8) mNoise(t, 0.06, 0.22, 2500); // snare roll
+      mNoise(t, 0.025, 0.1 + k * 0.08, 8000);
+      if ([0, 3, 6, 10, 13].includes(st)) {
+        const lead = [24, 25, 24, 30, 27][[0, 3, 6, 10, 13].indexOf(st)];
+        mTone(r + lead, t, 0.13, "sawtooth", 0.07 + k * 0.05, 2800);
+      }
+      if (k > 0.45) mTone(r + 36 + (st % 2 ? 1 : 0), t, 0.06, "square", 0.04, 4000);
+      if (k > 0.8 && st % 2 === 0) mTone(r + 12, t, 0.07, "sawtooth", 0.1, 1500);
+    } else if (mode === "scene") {
+      const root = 45 + [0, 3, 5, 2][bar];
+      if (st === 0) {
+        for (const off of [0, 3, 7]) mTone(root + off, t, 16 * music.sixteenth * 1.05, "triangle", 0.07, 1200);
+        mTone(root - 12, t, 16 * music.sixteenth, "sine", 0.12, 400);
+      }
+      if ([0, 6, 10].includes(st)) {
+        const sc = [0, 3, 7, 10, 12, 15];
+        mTone(root + 12 + sc[(s * 7 + st) % sc.length], t, 0.9, "sine", 0.06, 3000);
+      }
+      if (st === 0 || st === 8) mKick(t, 0.22);
+    }
+  }
+
+  function musicTick() {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const mode = musicMode();
+    const now = audioCtx.currentTime;
+    // duck while paused / in a menu popup
+    const target = !mode ? 0.0 : isAnyModalOpen() ? 0.12 : mode === "boss" ? 0.5 : 0.36;
+    music.gain.gain.setTargetAtTime(target, now, 0.15);
+    if (mode !== music.mode) {
+      music.mode = mode;
+      music.step = 0;
+      music.nextT = now + 0.05;
+    }
+    if (!mode) return;
+    if (music.nextT < now - 0.4) music.nextT = now + 0.05; // tab was throttled
+    while (music.nextT < now + 0.2) {
+      let bpm = mode === "boss" ? 158 + bossIntensity() * 34 : mode === "level" ? 128 : 72;
+      music.sixteenth = 60 / bpm / 4;
+      musicStep(mode, music.step, music.nextT);
+      music.nextT += music.sixteenth;
+      music.step += 1;
+    }
+  }
+
+  function startMusic() {
+    if (music.timer) return;
+    music.gain = audioCtx.createGain();
+    music.gain.gain.value = 0.0;
+    music.gain.connect(masterGain);
+    music.sixteenth = 0.12;
+    music.timer = setInterval(musicTick, 40);
   }
 
   function playSfx(name) {
@@ -961,6 +1115,11 @@
   }
 
   function startRunFromOrder() {
+    // fresh session timer every time a run starts from the main menu
+    if (!isLocked) {
+      limitTime = 0.0;
+      saveSessionTime();
+    }
     deaths = 0;
     totalTime = 0.0;
     orderPos = 0;
@@ -1501,7 +1660,7 @@
       const dTip = lmDist(wrist, lms[tipIdx], aspect);
       const dPip = lmDist(wrist, lms[pipIdx], aspect);
       const dMcp = lmDist(wrist, lms[mcpIdx], aspect);
-      if (dTip > dPip * 1.03 && dTip > dMcp * 1.12) {
+      if (dTip > dPip * 1.0 && dTip > dMcp * 1.06) {
         extended += 1;
       }
     }
@@ -1657,9 +1816,9 @@
     const baseOpts = {
       runningMode: "VIDEO",
       numHands: 1,
-      minHandDetectionConfidence: 0.42,
-      minHandPresenceConfidence: 0.42,
-      minTrackingConfidence: 0.42,
+      minHandDetectionConfidence: 0.30,
+      minHandPresenceConfidence: 0.30,
+      minTrackingConfidence: 0.30,
     };
 
     if (!forceCpu && !gForceCpu) {
@@ -1696,9 +1855,9 @@
             baseOptions: { modelAssetPath: m.model, delegate: "CPU" },
             runningMode: "VIDEO",
             numHands: 1,
-            minHandDetectionConfidence: 0.42,
-            minHandPresenceConfidence: 0.42,
-            minTrackingConfidence: 0.42,
+            minHandDetectionConfidence: 0.30,
+            minHandPresenceConfidence: 0.30,
+            minTrackingConfidence: 0.30,
           });
           postMessage({ type: "ready" });
         } catch (err) {
@@ -1879,7 +2038,7 @@
 
       const isNewFrame = camVideo.currentTime !== gLastDetectVideoTime;
       // 20 checks a second with the worker; fewer if detection has to share the game thread
-      const interval = handWorker || gFallbackMode ? 50 : 100;
+      const interval = handWorker || gFallbackMode ? 16 : 40;
       if (isNewFrame && !workerBusy && now - gLastDetectAt >= interval) {
         gLastDetectAt = now;
         gLastDetectVideoTime = camVideo.currentTime;
@@ -2008,7 +2167,7 @@
     if (!gHand) return;
     if (gPalm && !gPrevPalm && gJumpCooldown <= 0.0 && (state === State.PLAY || state === State.DEAD || state === State.BOSS)) {
       pressJump(0.18);
-      gJumpCooldown = 0.16;
+      gJumpCooldown = 0.10;
     }
     gPrevPalm = gPalm;
   }
@@ -3172,7 +3331,7 @@
       const mag = Math.abs(off);
       if (mag > gDeadzone) {
         const norm = clamp((mag - gDeadzone) / GESTURE_RAMP, 0.0, 1.0);
-        dir = Math.sign(off) * (0.55 + 0.45 * norm);
+        dir = Math.sign(off) * (0.75 + 0.25 * norm);
       }
     }
 
@@ -4212,10 +4371,13 @@
       }
 
       if (!isAnyModalOpen()) {
-        if (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) {
-          limitTime += dt;
+        // Timer only runs in normal levels; it is frozen during boss fights and cutscenes.
+        if (state === State.PLAY || state === State.DEAD || state === State.WON) {
+          if (limitTime < TIME_LIMIT) limitTime = Math.min(TIME_LIMIT, limitTime + dt);
           if (Math.abs(limitTime - savedLimitTime) >= 1.0) saveSessionTime();
-          if (limitTime >= TIME_LIMIT) {
+          // If time ran out right before a boss fight, let the boss + animation finish first.
+          const bossNext = state === State.WON && (levelIdx === 9 || levelIdx === LEVEL_COUNT - 1);
+          if (limitTime >= TIME_LIMIT && !bossNext) {
             lockGame();
           }
         }
