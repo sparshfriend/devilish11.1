@@ -12,7 +12,8 @@
   const W = 1280.0;
   const H = 704.0;
   const LEVEL_COUNT = 20;
-  const TIME_LIMIT = 600.0; // 10 minutes
+  const STORAGE_TLIMIT_KEY = "devilish_time_limit";
+  let TIME_LIMIT = Math.max(60, Number(localStorage.getItem(STORAGE_TLIMIT_KEY)) || 600.0); // default 10 minutes (changeable from main menu)
   const LOCK_PASSCODE = "0000";
   const PLAY_PASSCODE = "0000";
 
@@ -68,6 +69,12 @@
   const menuClearsSummary = document.getElementById("menu-clears-summary");
   const menuTimeSummary = document.getElementById("menu-time-summary");
 
+  const timerOpenBtn = document.getElementById("timer-open-btn");
+  const timerOverlay = document.getElementById("timer-overlay");
+  const timerValue = document.getElementById("timer-value");
+  const timerMsg = document.getElementById("timer-msg");
+  const shiftOverlay = document.getElementById("shift-overlay");
+  const shiftCurrent = document.getElementById("shift-current");
   const pauseBtn = document.getElementById("pause-btn");
   const pauseOverlay = document.getElementById("pause-overlay");
   const pauseResumeBtn = document.getElementById("pause-resume-btn");
@@ -201,6 +208,9 @@
   let settingsModalOpen = false;
   let controlsModalOpen = false;
   let tuningOverlay = null;
+  let timerModalOpen = false;
+  let shiftModalOpen = false;
+  let shiftPos = 0;
 
   let levelTime = 0.0;
   let shake = 0.0;
@@ -863,7 +873,7 @@
   // UI & Overlay Helpers
   // --------------------------------------------------------------------------
   function isAnyModalOpen() {
-    return lockShown || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || controlsModalOpen || tuningOverlay !== null;
+    return lockShown || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || controlsModalOpen || timerModalOpen || shiftModalOpen || tuningOverlay !== null;
   }
 
   function isDefaultOrder() {
@@ -1204,6 +1214,93 @@
   });
   controlsCloseBtn.addEventListener("click", closeControls);
 
+  // --------------------------------------------------------------------------
+  // Timer Changer (main menu)
+  // --------------------------------------------------------------------------
+  function refreshTimerModal() {
+    timerValue.textContent = fmtTime(TIME_LIMIT);
+  }
+  function setTimeLimit(minutes) {
+    if (isLocked) {
+      timerMsg.textContent = "Game is locked. Unlock it first to change the timer.";
+      return;
+    }
+    const mins = clamp(Math.round(minutes), 1, 240);
+    TIME_LIMIT = mins * 60.0;
+    localStorage.setItem(STORAGE_TLIMIT_KEY, String(TIME_LIMIT));
+    // if the new limit is already used up, give a fresh session instead of instantly locking
+    if (limitTime >= TIME_LIMIT) {
+      limitTime = 0.0;
+      saveSessionTime();
+    }
+    timerMsg.textContent = "";
+    refreshTimerModal();
+    syncMenuChrome();
+  }
+  function openTimerModal() {
+    timerModalOpen = true;
+    timerMsg.textContent = "";
+    refreshTimerModal();
+    timerOverlay.classList.add("active");
+    syncMenuChrome();
+  }
+  function closeTimerModal() {
+    timerModalOpen = false;
+    timerOverlay.classList.remove("active");
+    syncMenuChrome();
+  }
+  timerOpenBtn.addEventListener("click", () => {
+    ensureAudio();
+    openTimerModal();
+    timerOpenBtn.blur();
+  });
+  document.getElementById("timer-done").addEventListener("click", closeTimerModal);
+  document.getElementById("timer-minus").addEventListener("click", () => setTimeLimit(TIME_LIMIT / 60 - 1));
+  document.getElementById("timer-plus").addEventListener("click", () => setTimeLimit(TIME_LIMIT / 60 + 1));
+  document.querySelectorAll(".timer-preset").forEach((b) => {
+    b.addEventListener("click", () => setTimeLimit(Number(b.dataset.min)));
+  });
+
+  // --------------------------------------------------------------------------
+  // Level Shifter (press N while playing): jump back / forward in level order
+  // --------------------------------------------------------------------------
+  function refreshShiftModal() {
+    const lv = levelOrder[shiftPos];
+    shiftCurrent.textContent = `Level ${lv + 1}  (${shiftPos + 1} of ${levelOrder.length})`;
+  }
+  function openShiftModal() {
+    if (isLocked || levelIdx === -1) return;
+    shiftPos = clamp(orderPos, 0, levelOrder.length - 1);
+    shiftModalOpen = true;
+    keys.clear();
+    refreshShiftModal();
+    shiftOverlay.classList.add("active");
+    syncMenuChrome();
+  }
+  function closeShiftModal() {
+    shiftModalOpen = false;
+    shiftOverlay.classList.remove("active");
+    keys.clear();
+    syncMenuChrome();
+  }
+  function shiftBy(d) {
+    shiftPos = clamp(shiftPos + d, 0, levelOrder.length - 1);
+    refreshShiftModal();
+  }
+  function shiftGo() {
+    const target = shiftPos;
+    closeShiftModal();
+    if (target === orderPos && state === State.PLAY) return;
+    orderPos = target;
+    boss = null;
+    loadLevel(levelOrder[orderPos]);
+    beginPlay();
+  }
+  document.getElementById("shift-back").addEventListener("click", () => shiftBy(-1));
+  document.getElementById("shift-fwd").addEventListener("click", () => shiftBy(1));
+  document.getElementById("shift-go").addEventListener("click", shiftGo);
+  document.getElementById("shift-close").addEventListener("click", closeShiftModal);
+
   menuCamBtn.addEventListener("click", () => {
     ensureAudio();
     toggleHandCam();
@@ -1321,6 +1418,8 @@
     if (orderModalOpen) closeOrderModal();
     if (settingsModalOpen) closeSettings();
     if (controlsModalOpen) closeControls();
+    if (timerModalOpen) closeTimerModal();
+    if (shiftModalOpen) closeShiftModal();
     closeTuning();
     localStorage.setItem(STORAGE_TIME_KEY, String(limitTime));
     localStorage.setItem(STORAGE_LOCK_KEY, "1");
@@ -2808,14 +2907,24 @@
       return;
     }
 
-    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !controlsModalOpen) {
+    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !controlsModalOpen && !timerModalOpen && !shiftModalOpen) {
       e.preventDefault();
       togglePause();
       return;
     }
 
+    if (shiftModalOpen) {
+      e.preventDefault();
+      if (e.code === "ArrowLeft" || e.code === "KeyA") shiftBy(-1);
+      else if (e.code === "ArrowRight" || e.code === "KeyD") shiftBy(1);
+      else if (e.code === "Enter") shiftGo();
+      else if (e.code === "Escape" || e.code === "KeyN") closeShiftModal();
+      return;
+    }
+
     if (isAnyModalOpen()) {
       if (e.code === "Escape") {
+        if (timerModalOpen) { closeTimerModal(); return; }
         if (isPaused) togglePause();
         else if (playPassOpen) closePlayPassGate();
         else if (orderModalOpen) closeOrderModal();
@@ -2863,7 +2972,8 @@
         loadLevel(levelIdx, true);
         beginPlay();
       } else if (e.code === "KeyN") {
-        nextLevel();
+        if (levelIdx === -1) nextLevel();
+        else openShiftModal();
       } else if (e.code === "Escape") {
         state = State.TITLE;
         syncMenuChrome();

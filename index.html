@@ -519,6 +519,7 @@
           <button id="camctl-open-btn" class="menu-sec-btn" type="button">Camera Control</button>
           <button id="player-open-btn" class="menu-sec-btn" type="button">Player Control</button>
           <button id="editor-open-btn" class="menu-sec-btn" type="button">Level Editor</button>
+          <button id="timer-open-btn" class="menu-sec-btn" type="button">Timer</button>
         </div>
       </div>
       <div class="menu-bottom-card">
@@ -618,7 +619,7 @@
           <div class="ctrl-item"><span>Full-Height Jump</span><span class="ctrl-key">SPACE / W / Up</span></div>
           <div class="ctrl-item"><span>Emergency Pause (Freezes Timer)</span><span class="ctrl-key">P or Pause Button</span></div>
           <div class="ctrl-item"><span>Restart Current Level</span><span class="ctrl-key">R</span></div>
-          <div class="ctrl-item"><span>Skip to Next in Order</span><span class="ctrl-key">N</span></div>
+          <div class="ctrl-item"><span>Level Shifter (back / forward)</span><span class="ctrl-key">N</span></div>
           <div class="ctrl-item"><span>Toggle Webcam Hand Controls</span><span class="ctrl-key">G</span></div>
           <div class="ctrl-item"><span>Recenter Hand Position</span><span class="ctrl-key">C or Click Cam</span></div>
         </div>
@@ -682,6 +683,48 @@
         </div>
       </div>
     </div>
+
+        <!-- Timer Changer Modal -->
+    <div id="timer-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="timer-title">
+      <div class="modal-box">
+        <h2 id="timer-title">SESSION TIMER</h2>
+        <p>Set how long you can play before the game locks.</p>
+        <div id="timer-value" style="font-size:44px;font-weight:900;margin:10px 0;">10:00</div>
+        <div class="modal-btn-row">
+          <button id="timer-minus" class="modal-btn" type="button">- 1 min</button>
+          <button id="timer-plus" class="modal-btn" type="button">+ 1 min</button>
+        </div>
+        <div class="modal-btn-row" style="margin-top:8px;">
+          <button class="modal-btn timer-preset" data-min="5" type="button">5</button>
+          <button class="modal-btn timer-preset" data-min="10" type="button">10</button>
+          <button class="modal-btn timer-preset" data-min="20" type="button">20</button>
+          <button class="modal-btn timer-preset" data-min="30" type="button">30</button>
+          <button class="modal-btn timer-preset" data-min="60" type="button">60</button>
+        </div>
+        <div id="timer-msg" class="err-msg"></div>
+        <div class="modal-btn-row" style="margin-top:14px;">
+          <button id="timer-done" class="modal-btn primary" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Level Shifter Modal (press N while playing) -->
+    <div id="shift-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="shift-title">
+      <div class="modal-box">
+        <h2 id="shift-title">LEVEL SHIFTER</h2>
+        <div id="shift-current" style="font-size:22px;font-weight:800;margin:10px 0;">Level 1</div>
+        <div class="modal-btn-row">
+          <button id="shift-back" class="modal-btn" type="button">&#9664; Back</button>
+          <button id="shift-fwd" class="modal-btn" type="button">Forward &#9654;</button>
+        </div>
+        <p style="margin-top:12px;font-size:13px;">Left / Right arrows to shift, Enter to go, N or Esc to close.</p>
+        <div class="modal-btn-row" style="margin-top:10px;">
+          <button id="shift-close" class="modal-btn" type="button">Cancel</button>
+          <button id="shift-go" class="modal-btn primary" type="button">Go</button>
+        </div>
+      </div>
+    </div>
+
 
     <!-- Emergency Pause Overlay -->
     <div id="pause-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="pause-title">
