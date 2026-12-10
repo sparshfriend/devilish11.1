@@ -611,20 +611,26 @@
   }
 
   function musicTick() {
+    // Keep the HTML audio soundtrack in sync even if Web Audio is unavailable.
+    syncCustomMusicToGame();
     if (!audioCtx || audioCtx.state !== "running") return;
     const mode = musicMode();
     const now = audioCtx.currentTime;
     const isBoss = mode === "boss1" || mode === "boss2";
-    syncCustomMusicToGame();
     const customTrackActive = customMusicGroup !== null && !customMusicAudio.paused;
-    const target = customTrackActive ? 0.0 : !mode ? 0.0 : isPaused ? 0.08 : isAnyModalOpen() ? 0.18 : isBoss ? 0.65 : mode.startsWith("level") ? 0.50 : mode.startsWith("scene") ? 0.48 : 0.36;
+    const customMusicOwnsThisState = customMusicSessionActive && (
+      state === State.PLAY || state === State.DEAD || state === State.WON ||
+      state === State.BOSS || state === State.END ||
+      (state === State.SCENE && scene && scene.slides === OUTRO)
+    );
+    const target = (customTrackActive || customMusicOwnsThisState) ? 0.0 : !mode ? 0.0 : isPaused ? 0.08 : isAnyModalOpen() ? 0.18 : isBoss ? 0.65 : mode.startsWith("level") ? 0.50 : mode.startsWith("scene") ? 0.48 : 0.36;
     music.gain.gain.setTargetAtTime(target, now, 0.12);
     if (mode !== music.mode) {
       music.mode = mode;
       music.step = 0;
       music.nextT = now + 0.04;
     }
-    if (!mode) return;
+    if (!mode || customMusicOwnsThisState) return;
     if (music.nextT < now - 0.4) music.nextT = now + 0.04;
     while (music.nextT < now + 0.2) {
       let bpm = 90;
@@ -669,6 +675,13 @@
   let customMusicGroup = null;
   let customMusicPreview = false;
   let customMusicLastGroup = null;
+  let customMusicFadeLevel = 0;
+  let customMusicFadeTimer = null;
+  let customMusicFadeToken = 0;
+  let customMusicTransitionToken = 0;
+  let customMusicTransitionTarget = null;
+  let customMusicSessionActive = false;
+  customMusicAudio.volume = 0;
 
   function defaultCustomMusicSettings() {
     return {
@@ -704,51 +717,240 @@
     return customMusicSettings[group === "boss" ? "boss" : "levels"];
   }
 
+  // Smooth sequential fades: fade the current song to silence, then start the
+  // next song at zero and raise it to the user's selected music volume.
+  const CUSTOM_MUSIC_FADE_OUT_SECONDS = 1.25;
+  const CUSTOM_MUSIC_FADE_IN_SECONDS = 1.8;
+  const CUSTOM_MUSIC_END_FADE_SECONDS = 2.2;
+
+  function applyCustomMusicVolume() {
+    const muteFactor = isMuted ? 0 : 1;
+    customMusicAudio.volume = clamp(
+      customMusicSettings.volume * customMusicFadeLevel * muteFactor,
+      0,
+      1
+    );
+  }
+
+  function cancelCustomMusicFade() {
+    customMusicFadeToken += 1;
+    if (customMusicFadeTimer !== null) {
+      clearInterval(customMusicFadeTimer);
+      customMusicFadeTimer = null;
+    }
+  }
+
+  function fadeCustomMusicTo(targetLevel, seconds, onComplete) {
+    cancelCustomMusicFade();
+    const token = customMusicFadeToken;
+    const from = customMusicFadeLevel;
+    const to = clamp(targetLevel, 0, 1);
+    const durationMs = Math.max(0, seconds * 1000);
+
+    if (durationMs === 0 || Math.abs(from - to) < 0.001) {
+      customMusicFadeLevel = to;
+      applyCustomMusicVolume();
+      if (onComplete) onComplete();
+      return;
+    }
+
+    const startedAt = performance.now();
+    customMusicFadeTimer = setInterval(() => {
+      if (token !== customMusicFadeToken) return;
+      const progress = clamp((performance.now() - startedAt) / durationMs, 0, 1);
+      // Smoothstep easing makes both the start and finish of the fade gentle.
+      const eased = progress * progress * (3 - 2 * progress);
+      customMusicFadeLevel = from + (to - from) * eased;
+      applyCustomMusicVolume();
+
+      if (progress >= 1) {
+        clearInterval(customMusicFadeTimer);
+        customMusicFadeTimer = null;
+        customMusicFadeLevel = to;
+        applyCustomMusicVolume();
+        if (onComplete) onComplete();
+      }
+    }, 24);
+  }
+
   function stopCustomMusic() {
+    customMusicTransitionToken += 1;
+    customMusicTransitionTarget = null;
+    cancelCustomMusicFade();
     customMusicAudio.pause();
-    customMusicAudio.currentTime = 0;
+    try { customMusicAudio.currentTime = 0; } catch (_) {}
     customMusicGroup = null;
     customMusicPreview = false;
+    customMusicFadeLevel = 0;
+    applyCustomMusicVolume();
+  }
+
+  function startCustomMusicAtConfiguredPoint(group, preview, restart, requestToken) {
+    if (requestToken !== customMusicTransitionToken) return;
+    const config = customMusicConfig(group);
+    if (!config || !CUSTOM_TRACKS[config.track]) return;
+
+    const src = "audio/" + encodeURIComponent(config.track);
+    const previousSrc = customMusicAudio.getAttribute("src");
+    const sourceChanged = previousSrc !== src;
+    if (sourceChanged) {
+      customMusicAudio.src = src;
+      customMusicAudio.load();
+    }
+
+    const shouldSeek = restart || sourceChanged || customMusicGroup !== group || customMusicPreview !== preview;
+    customMusicGroup = group;
+    customMusicPreview = preview;
+    customMusicFadeLevel = 0;
+    applyCustomMusicVolume();
+
+    let playbackStarted = false;
+    const beginPlayback = () => {
+      if (playbackStarted || requestToken !== customMusicTransitionToken) return;
+      playbackStarted = true;
+      if (shouldSeek) {
+        try { customMusicAudio.currentTime = config.start; } catch (_) {}
+      }
+
+      customMusicAudio.ontimeupdate = () => {
+        const activeConfig = customMusicConfig(customMusicGroup);
+        if (activeConfig && customMusicAudio.currentTime >= activeConfig.end - 0.04) {
+          try { customMusicAudio.currentTime = activeConfig.start; } catch (_) {}
+        }
+      };
+
+      customMusicAudio.play().then(() => {
+        if (requestToken !== customMusicTransitionToken) return;
+        fadeCustomMusicTo(1, CUSTOM_MUSIC_FADE_IN_SECONDS, () => {
+          if (requestToken === customMusicTransitionToken) {
+            customMusicTransitionTarget = `${group}:${preview ? "preview" : "game"}`;
+          }
+        });
+      }).catch(() => {
+        if (musicStatus) {
+          musicStatus.textContent = "Tap Preview or start the game to allow browser audio playback.";
+        }
+      });
+    };
+
+    if (customMusicAudio.readyState >= 1) {
+      beginPlayback();
+    } else {
+      customMusicAudio.addEventListener("loadedmetadata", beginPlayback, { once: true });
+      // If metadata was already cached while the event listener was attached,
+      // the readyState check on the next task still lets playback begin.
+      setTimeout(() => {
+        if (requestToken === customMusicTransitionToken && customMusicAudio.readyState >= 1) {
+          beginPlayback();
+        }
+      }, 0);
+    }
+  }
+
+  function transitionCustomMusic(group, restart = false, preview = false) {
+    const config = customMusicConfig(group);
+    if (!config) return;
+    const targetKey = `${group}:${preview ? "preview" : "game"}`;
+    const wantedSrc = "audio/" + encodeURIComponent(config.track);
+    const sourceChanged = customMusicAudio.getAttribute("src") !== wantedSrc;
+
+    // The target stays reserved through fade-out, source loading, and fade-in.
+    // This prevents the 30 ms game music tick from restarting a transition.
+    if (customMusicTransitionTarget === targetKey) return;
+
+    if (
+      !sourceChanged && customMusicGroup === group &&
+      customMusicPreview === preview && !customMusicAudio.paused &&
+      !restart && customMusicFadeLevel >= 0.999
+    ) {
+      customMusicTransitionTarget = targetKey;
+      return;
+    }
+
+    const requestToken = ++customMusicTransitionToken;
+    customMusicTransitionTarget = targetKey;
+
+    const startNextTrack = () => {
+      if (requestToken !== customMusicTransitionToken) return;
+      customMusicAudio.pause();
+      startCustomMusicAtConfiguredPoint(group, preview, restart, requestToken);
+    };
+
+    const shouldFadeOldTrack = !customMusicAudio.paused && customMusicGroup !== null;
+    if (shouldFadeOldTrack) {
+      fadeCustomMusicTo(0, CUSTOM_MUSIC_FADE_OUT_SECONDS, startNextTrack);
+    } else {
+      // A paused track resumes from its current position, but always fades up.
+      startNextTrack();
+    }
+  }
+
+  function fadeOutAndStopCustomMusic(seconds = CUSTOM_MUSIC_END_FADE_SECONDS) {
+    if (customMusicTransitionTarget === "stop") return;
+    const requestToken = ++customMusicTransitionToken;
+    customMusicTransitionTarget = "stop";
+
+    if (customMusicAudio.paused && customMusicFadeLevel <= 0.001) {
+      customMusicGroup = null;
+      customMusicPreview = false;
+      customMusicFadeLevel = 0;
+      applyCustomMusicVolume();
+      return;
+    }
+
+    fadeCustomMusicTo(0, seconds, () => {
+      if (requestToken !== customMusicTransitionToken) return;
+      customMusicAudio.pause();
+      try { customMusicAudio.currentTime = 0; } catch (_) {}
+      customMusicGroup = null;
+      customMusicPreview = false;
+      customMusicFadeLevel = 0;
+      applyCustomMusicVolume();
+    });
   }
 
   function playCustomMusic(group, restart = false, preview = false) {
-    const config = customMusicConfig(group);
-    if (!config || !CUSTOM_TRACKS[config.track]) return;
-    const src = "audio/" + encodeURIComponent(config.track).replace(/%20/g, "%20");
-    if (customMusicAudio.getAttribute("src") !== src) customMusicAudio.src = src;
-    if (restart || customMusicGroup !== group || customMusicPreview !== preview) {
-      try { customMusicAudio.currentTime = config.start; } catch (_) {}
-    }
-    customMusicGroup = group;
-    customMusicPreview = preview;
-    customMusicAudio.volume = isMuted ? 0 : customMusicSettings.volume;
-    customMusicAudio.ontimeupdate = () => {
-      const activeConfig = customMusicPreview ? customMusicConfig(group) : customMusicConfig(customMusicGroup);
-      if (activeConfig && customMusicAudio.currentTime >= activeConfig.end - 0.04) {
-        customMusicAudio.currentTime = activeConfig.start;
-        if (customMusicAudio.paused) customMusicAudio.play().catch(() => {});
-      }
-    };
-    customMusicAudio.play().catch(() => {
-      if (musicStatus) musicStatus.textContent = "Tap Preview or start the game to allow browser audio playback.";
-    });
+    transitionCustomMusic(group, restart, preview);
   }
 
   function syncCustomMusicToGame() {
     if (customMusicPreview) return;
-    const desiredGroup = state === State.BOSS ? "boss" :
-      (state === State.PLAY || state === State.DEAD || state === State.WON) ? "levels" : null;
 
-    if (isPaused || isLocked || lockShown || !desiredGroup) {
+    // The ending cinematic returns to the Level soundtrack before the final
+    // screen; the final screen itself fades that soundtrack completely out.
+    const isOutroScene = state === State.SCENE && scene && scene.slides === OUTRO;
+    const desiredGroup = state === State.BOSS ? "boss" :
+      (state === State.PLAY || state === State.DEAD || state === State.WON || isOutroScene)
+        ? "levels" : null;
+
+    if (isPaused || isLocked || lockShown) {
+      cancelCustomMusicFade();
+      customMusicTransitionToken += 1;
+      customMusicTransitionTarget = null;
       if (!customMusicAudio.paused) customMusicAudio.pause();
-      if (!desiredGroup) customMusicGroup = null;
+      customMusicFadeLevel = 0;
+      applyCustomMusicVolume();
       return;
     }
-    if (desiredGroup !== customMusicGroup) {
-      playCustomMusic(desiredGroup, true, false);
-    } else if (customMusicAudio.paused) {
-      customMusicAudio.volume = isMuted ? 0 : customMusicSettings.volume;
-      customMusicAudio.play().catch(() => {});
+
+    if (!desiredGroup) {
+      if (customMusicGroup !== null || !customMusicAudio.paused || customMusicFadeLevel > 0.001) {
+        fadeOutAndStopCustomMusic();
+      }
+      return;
+    }
+
+    const config = customMusicConfig(desiredGroup);
+    const wantedSrc = "audio/" + encodeURIComponent(config.track);
+    if (
+      desiredGroup !== customMusicGroup ||
+      customMusicPreview ||
+      customMusicAudio.getAttribute("src") !== wantedSrc ||
+      customMusicAudio.paused
+    ) {
+      const restart = desiredGroup !== customMusicGroup ||
+        customMusicAudio.getAttribute("src") !== wantedSrc;
+      transitionCustomMusic(desiredGroup, restart, false);
     }
   }
 
@@ -807,7 +1009,7 @@
     musicEndValue.textContent = formatMusicTime(end);
     musicVolumeValue.textContent = `${Math.round(customMusicSettings.volume * 100)}%`;
     saveCustomMusicSettings();
-    customMusicAudio.volume = isMuted ? 0 : customMusicSettings.volume;
+    applyCustomMusicVolume();
   }
 
   musicOpenBtn.addEventListener("click", openMusicSettings);
@@ -1479,6 +1681,7 @@
     // A new run always begins the selected level soundtrack at its saved start point.
     stopCustomMusic();
     customMusicLastGroup = null;
+    customMusicSessionActive = true;
     // fresh session timer every time a run starts from the main menu
     if (!isLocked) {
       limitTime = 0.0;
@@ -1710,7 +1913,7 @@
     isMuted = !isMuted;
     localStorage.setItem(STORAGE_MUTE_KEY, isMuted ? "1" : "0");
     if (masterGain) masterGain.gain.value = isMuted ? 0.0 : 0.65;
-    customMusicAudio.volume = isMuted ? 0 : customMusicSettings.volume;
+    applyCustomMusicVolume();
     syncMenuChrome();
   });
   settingsResetStats.addEventListener("click", () => {
@@ -1904,8 +2107,16 @@
     saveSessionTime();
     keys.clear();
     pauseOverlay.classList.toggle("active", isPaused);
-    if (isPaused) customMusicAudio.pause();
-    else syncCustomMusicToGame();
+    if (isPaused) {
+      cancelCustomMusicFade();
+      customMusicTransitionToken += 1;
+      customMusicTransitionTarget = null;
+      customMusicAudio.pause();
+      customMusicFadeLevel = 0;
+      applyCustomMusicVolume();
+    } else {
+      syncCustomMusicToGame();
+    }
     syncMenuChrome();
   }
 
