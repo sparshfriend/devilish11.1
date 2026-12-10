@@ -1,0 +1,3049 @@
+(() => {
+  "use strict";
+
+  // DEVILISH - 20 Trials of Flame & Steel
+  // HTML5 Canvas + Web Audio API platformer with visible hazards, persistent level order, & Hand Cam.
+
+  const State = { TITLE: 0, PLAY: 1, DEAD: 2, WON: 3, END: 4 };
+
+  const TS = 32;
+  const COLS = 40;
+  const ROWS = 22;
+  const W = 1280.0;
+  const H = 704.0;
+  const LEVEL_COUNT = 20;
+  const TIME_LIMIT = 600.0; // 10 minutes
+  const LOCK_PASSCODE = "1000";
+  const PLAY_PASSCODE = "0000";
+
+  const STORAGE_TIME_KEY = "devilish_session_time";
+  const STORAGE_LOCK_KEY = "devilish_session_locked";
+  const STORAGE_ORDER_KEY = "devilish_level_order";
+  const STORAGE_CLOAK_KEY = "devilish_cloak_idx";
+  const STORAGE_MUTE_KEY = "devilish_muted";
+  const STORAGE_CLEARS_KEY = "devilish_clears";
+
+  // Gesture controls (Webcam + MediaPipe HandLandmarker + local fallback)
+  const GESTURE_DEADZONE = 0.055;
+  const GESTURE_FULL = 0.16;
+  const GESTURE_HOLD_GRACE = 0.30;
+  const GESTURE_TIMEOUT = 0.90;
+  const GESTURE_ALPHA = 0.62;
+
+  // Player tuning (bigger hero + consistent full-height jump on every tap)
+  const PW = 25.0;
+  const PH = 35.0;
+  const PLAYER_SCALE = 1.25;
+  const RUN = 240.0;
+  const ACC_G = 2800.0;
+  const ACC_A = 1900.0;
+  const FRIC_G = 3200.0;
+  const FRIC_A = 700.0;
+  const GRAV = 1700.0;
+  const MAX_FALL = 900.0;
+  const JUMP_V = -685.0;
+  const SPRING_V = -960.0;
+
+  // Crumbling platform timings (clearly telegraphed, never instant)
+  const CRUMBLE_DELAY = 0.75;
+  const CRUMBLE_RESPAWN = 1.8;
+
+  const CLOAK_THEMES = [
+    { name: "Crimson", cloak: [0.86, 0.22, 0.34], trim: [1.0, 0.82, 0.35], visor: [0.38, 0.95, 1.0], armor: [0.22, 0.28, 0.46] },
+    { name: "Abyssal Cyan", cloak: [0.12, 0.68, 0.88], trim: [0.75, 0.96, 1.0], visor: [1.0, 0.82, 0.35], armor: [0.16, 0.22, 0.36] },
+    { name: "Royal Gold", cloak: [0.92, 0.68, 0.16], trim: [1.0, 0.96, 0.72], visor: [1.0, 0.35, 0.45], armor: [0.26, 0.18, 0.36] },
+    { name: "Shadow Violet", cloak: [0.56, 0.26, 0.88], trim: [0.92, 0.65, 1.0], visor: [0.35, 1.0, 0.65], armor: [0.18, 0.14, 0.30] },
+  ];
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  const mainMenu = document.getElementById("main-menu");
+  const playBtn = document.getElementById("play-btn");
+  const settingsOpenBtn = document.getElementById("settings-open-btn");
+  const controlsOpenBtn = document.getElementById("controls-open-btn");
+  const menuCamBtn = document.getElementById("menu-cam-btn");
+  const menuOrderSummary = document.getElementById("menu-order-summary");
+  const menuCloakSummary = document.getElementById("menu-cloak-summary");
+  const menuClearsSummary = document.getElementById("menu-clears-summary");
+  const menuTimeSummary = document.getElementById("menu-time-summary");
+
+  const pauseBtn = document.getElementById("pause-btn");
+  const pauseOverlay = document.getElementById("pause-overlay");
+  const pauseResumeBtn = document.getElementById("pause-resume-btn");
+  const pauseRestartBtn = document.getElementById("pause-restart-btn");
+  const pauseMenuBtn = document.getElementById("pause-menu-btn");
+
+  const playPassOverlay = document.getElementById("play-pass-overlay");
+  const playPassInput = document.getElementById("play-pass-input");
+  const playPassCancel = document.getElementById("play-pass-cancel");
+  const playPassSubmit = document.getElementById("play-pass-submit");
+  const playPassError = document.getElementById("play-pass-error");
+
+  const lockOverlay = document.getElementById("lock-overlay");
+  const passcodeInput = document.getElementById("passcode-input");
+  const unlockBtn = document.getElementById("unlock-btn");
+  const lockError = document.getElementById("lock-error");
+
+  const orderOverlay = document.getElementById("order-overlay");
+  const orderGrid = document.getElementById("order-grid");
+  const orderPreview = document.getElementById("order-preview");
+  const orderInput = document.getElementById("order-input");
+  const orderClearBtn = document.getElementById("order-clear-btn");
+  const orderResetBtn = document.getElementById("order-reset-btn");
+  const orderCloseBtn = document.getElementById("order-close-btn");
+  const orderPlayBtn = document.getElementById("order-play-btn");
+  const orderError = document.getElementById("order-error");
+
+  const settingsOverlay = document.getElementById("settings-overlay");
+  const settingsOrderSub = document.getElementById("settings-order-sub");
+  const settingsEditOrder = document.getElementById("settings-edit-order");
+  const settingsCloakSub = document.getElementById("settings-cloak-sub");
+  const settingsCloakBtn = document.getElementById("settings-cloak-btn");
+  const settingsSoundSub = document.getElementById("settings-sound-sub");
+  const settingsSoundBtn = document.getElementById("settings-sound-btn");
+  const settingsResetStats = document.getElementById("settings-reset-stats");
+  const settingsCloseBtn = document.getElementById("settings-close-btn");
+
+  const controlsOverlay = document.getElementById("controls-overlay");
+  const controlsCloseBtn = document.getElementById("controls-close-btn");
+
+  const camPreview = document.getElementById("cam-preview");
+  const camCtx = camPreview.getContext("2d");
+  const camBtn = document.getElementById("cam-btn");
+  const camVideo = document.getElementById("cam-video");
+
+  // --------------------------------------------------------------------------
+  // Math / Color helpers
+  // --------------------------------------------------------------------------
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const randRange = (lo, hi) => lo + Math.random() * (hi - lo);
+  const moveToward = (cur, target, maxDelta) => {
+    if (Math.abs(target - cur) <= maxDelta) return target;
+    return cur + Math.sign(target - cur) * maxDelta;
+  };
+  const cellKey = (x, y) => `${x},${y}`;
+  const rgba = (r, g, b, a = 1) =>
+    `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${clamp(a, 0, 1)})`;
+  const lerpColor = (c1, c2, t, a = 1) =>
+    rgba(lerp(c1[0], c2[0], t), lerp(c1[1], c2[1], t), lerp(c1[2], c2[2], t), a);
+
+  function fmtTime(t) {
+    const mins = Math.floor(t / 60.0);
+    const secs = Math.floor(t) % 60;
+    return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+  }
+
+  function loadSavedOrder() {
+    try {
+      const raw = localStorage.getItem(STORAGE_ORDER_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length > 0 && arr.every((n) => Number.isInteger(n) && n >= 0 && n < LEVEL_COUNT)) {
+          return arr;
+        }
+      }
+    } catch (_) {}
+    return Array.from({ length: LEVEL_COUNT }, (_, idx) => idx);
+  }
+
+  function saveOrder(arr) {
+    try {
+      localStorage.setItem(STORAGE_ORDER_KEY, JSON.stringify(arr));
+    } catch (_) {}
+  }
+
+  let state = State.TITLE;
+  let levelOrder = loadSavedOrder();
+  let orderPos = 0;
+  let levelIdx = 0;
+  let level = null;
+  let grid = [];
+  let startCell = { x: 2, y: 19 };
+  let crumbles = new Map();
+  let ents = [];
+  let springAnim = new Map();
+  let standingPlat = null;
+
+  let pos = { x: 0, y: 0 };
+  let vel = { x: 0, y: 0 };
+  let onGround = false;
+  let coyote = 0.0;
+  let jumpBuf = 0.0;
+  let face = 1;
+  let squash = { x: 1, y: 1 };
+  let animT = 0.0;
+
+  let deaths = 0;
+  let totalTime = 0.0;
+  let limitTime = Number(localStorage.getItem(STORAGE_TIME_KEY)) || 0.0;
+  let isLocked = localStorage.getItem(STORAGE_LOCK_KEY) === "1" || limitTime >= TIME_LIMIT;
+  let cloakIdx = clamp(parseInt(localStorage.getItem(STORAGE_CLOAK_KEY) || "0", 10) || 0, 0, CLOAK_THEMES.length - 1);
+  let isMuted = localStorage.getItem(STORAGE_MUTE_KEY) === "1";
+  let totalClears = parseInt(localStorage.getItem(STORAGE_CLEARS_KEY) || "0", 10) || 0;
+
+  let savedLimitTime = limitTime;
+  function saveSessionTime() {
+    savedLimitTime = limitTime;
+    localStorage.setItem(STORAGE_TIME_KEY, limitTime.toFixed(2));
+  }
+
+  let isPaused = false;
+  let playPassOpen = false;
+  let orderModalOpen = false;
+  let orderContext = "play"; // "play" | "settings"
+  let settingsModalOpen = false;
+  let controlsModalOpen = false;
+
+  let levelTime = 0.0;
+  let shake = 0.0;
+  let flash = 0.0;
+  let stateT = 0.0;
+  let bannerT = 0.0;
+  let fadeIn = 0.0;
+  let clock = 0.0;
+  let taunt = "";
+  let camOff = { x: 0, y: 0 };
+
+  let fpsFrames = 0;
+  let fpsTimer = 0.0;
+  let fpsValue = 60;
+
+  let gEnabled = false;
+  let gCamActive = false;
+  let gCamStarting = false;
+  let gHand = false;
+  let gX = 0.5;
+  let gCenter = 0.5;
+  let gPalm = false;
+  let gPrevPalm = false;
+  let gAge = 999.0;
+  let gJumpCooldown = 0.0;
+  let gSmoothedX = null;
+  let gLastLms = null;
+  let gLastVideoTime = -1;
+  let gLastDetectVideoTime = -1;
+  let gLastFrameAdvanceAt = 0;
+  let gLastDetectAt = 0;
+  let gLastDetectTs = 0;
+  let gDetectErrors = 0;
+  let gForceCpu = true;
+  let gFallbackMode = false;
+  let gFallbackY = 0.6;
+  let gPrevGrayFrame = null;
+  let gRecreatingLandmarker = false;
+  let gRestartingCam = false;
+  let gPumpRafId = 0;
+  let handLandmarker = null;
+  let visionFileset = null;
+  let visionModule = null;
+  let camStream = null;
+  const camProcCanvas = document.createElement("canvas");
+  camProcCanvas.width = 256;
+  camProcCanvas.height = 192;
+  const camProcCtx = camProcCanvas.getContext("2d", { willReadFrequently: true });
+
+  let parts = [];
+  let embers = [];
+
+  const taunts = [
+    "Ouch! Watch your step.",
+    "Too hot to handle!",
+    "Mind the steel!",
+    "So close!",
+    "Almost had it!",
+    "Sharp landing.",
+    "Try again!",
+    "Timing is everything.",
+    "Steady now...",
+    "Dust off your cloak!",
+  ];
+
+  // --------------------------------------------------------------------------
+  // Audio (synthesized via Web Audio API)
+  // --------------------------------------------------------------------------
+  let audioCtx = null;
+  let masterGain = null;
+  const sfxBuffers = {};
+
+  function makeSfxBuffer(ac, f0, f1, dur, vol, wave, noise) {
+    const rate = 22050;
+    const n = Math.floor(rate * dur);
+    const buf = ac.createBuffer(1, n, rate);
+    const ch = buf.getChannelData(0);
+    let phase = 0.0;
+    for (let i = 0; i < n; i++) {
+      const t = i / n;
+      const f = lerp(f0, f1, t);
+      phase += f / rate;
+      let s = 0.0;
+      if (wave === 0) {
+        s = Math.sign(Math.sin(Math.PI * 2 * phase));
+      } else if (wave === 1) {
+        s = Math.sin(Math.PI * 2 * phase);
+      } else {
+        s = 2.0 * (phase - Math.floor(phase + 0.5));
+      }
+      s = s * (1.0 - noise) + (Math.random() * 2 - 1) * noise;
+      const env = (1.0 - t) * Math.min(1.0, t * 40.0);
+      ch[i] = clamp(s * env * vol, -1.0, 1.0);
+    }
+    return buf;
+  }
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = isMuted ? 0.0 : 0.5;
+      masterGain.connect(audioCtx.destination);
+
+      sfxBuffers.jump = makeSfxBuffer(audioCtx, 260, 620, 0.14, 0.28, 0, 0.0);
+      sfxBuffers.land = makeSfxBuffer(audioCtx, 120, 60, 0.06, 0.3, 1, 0.5);
+      sfxBuffers.die = makeSfxBuffer(audioCtx, 520, 40, 0.45, 0.5, 2, 0.35);
+      sfxBuffers.win = makeSfxBuffer(audioCtx, 440, 1320, 0.45, 0.35, 1, 0.0);
+      sfxBuffers.boing = makeSfxBuffer(audioCtx, 180, 900, 0.3, 0.35, 1, 0.0);
+      sfxBuffers.vanish = makeSfxBuffer(audioCtx, 300, 90, 0.15, 0.25, 1, 0.6);
+      sfxBuffers.respawn = makeSfxBuffer(audioCtx, 420, 760, 0.14, 0.2, 1, 0.0);
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume();
+    }
+  }
+
+  function playSfx(name) {
+    if (isMuted || !audioCtx || !sfxBuffers[name]) return;
+    const src = audioCtx.createBufferSource();
+    src.buffer = sfxBuffers[name];
+    src.connect(masterGain);
+    src.start();
+  }
+
+  // --------------------------------------------------------------------------
+  // Level building helpers
+  // --------------------------------------------------------------------------
+  function blankGrid() {
+    const g = [];
+    for (let y = 0; y < ROWS; y++) {
+      g.push(new Array(COLS).fill("."));
+    }
+    return g;
+  }
+
+  function rectTile(g, ch, x, y, w = 1, h = 1) {
+    for (let yy = y; yy < y + h; yy++) {
+      for (let xx = x; xx < x + w; xx++) {
+        if (xx >= 0 && xx < COLS && yy >= 0 && yy < ROWS) {
+          g[yy][xx] = ch;
+        }
+      }
+    }
+  }
+
+  function hSaw(x0, x1, y, speed = 90, startT = 0.0) {
+    const minX = Math.min(x0, x1) * TS + 16;
+    const maxX = Math.max(x0, x1) * TS + 16;
+    return {
+      type: "saw",
+      axis: "x",
+      min: minX,
+      max: maxX,
+      x: lerp(minX, maxX, startT),
+      y: y * TS + 16,
+      speed,
+      dir: 1,
+      rot: 0.0,
+    };
+  }
+
+  function vSaw(x, y0, y1, speed = 85, startT = 0.0) {
+    const minY = Math.min(y0, y1) * TS + 16;
+    const maxY = Math.max(y0, y1) * TS + 16;
+    return {
+      type: "saw",
+      axis: "y",
+      min: minY,
+      max: maxY,
+      x: x * TS + 16,
+      y: lerp(minY, maxY, startT),
+      speed,
+      dir: 1,
+      rot: 0.0,
+    };
+  }
+
+  function mPlat(x0, y0, x1, y1, tilesW = 3, speed = 85) {
+    return {
+      type: "plat",
+      x0: x0 * TS,
+      y0: y0 * TS,
+      x1: x1 * TS,
+      y1: y1 * TS,
+      x: x0 * TS,
+      y: y0 * TS,
+      dx: 0,
+      dy: 0,
+      w: tilesW * TS,
+      h: 18,
+      speed,
+      t: 0.0,
+      dir: 1,
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // 20 Progressive Levels (Level 1 = Tutorial -> Level 20 = Hardest)
+  // --------------------------------------------------------------------------
+  function makeLevel(i) {
+    const builders = [
+      lvl1, lvl2, lvl3, lvl4, lvl5,
+      lvl6, lvl7, lvl8, lvl9, lvl10,
+      lvl11, lvl12, lvl13, lvl14, lvl15,
+      lvl16, lvl17, lvl18, lvl19, lvl20,
+    ];
+    return (builders[i] || lvl1)();
+  }
+
+  function lvl1() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 40, 2);
+    rectTile(g, "^", 12, 19, 1, 1);
+    rectTile(g, "#", 18, 19, 4, 1);
+    rectTile(g, "^", 27, 19, 1, 1);
+    rectTile(g, "E", 36, 19);
+    return {
+      name: "First Steps",
+      sub: "Tutorial — hop over spikes and step up onto ledges",
+      palette: 0,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [],
+      tips: ["Jump over each spike, hop onto the stone step, and enter the golden portal!"],
+    };
+  }
+
+  function lvl2() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 11, 2);
+    rectTile(g, "~", 11, 21, 3, 1);
+    rectTile(g, "#", 14, 20, 9, 2);
+    rectTile(g, "^", 18, 19, 1, 1);
+    rectTile(g, "~", 23, 21, 5, 1);
+    rectTile(g, "#", 24, 19, 3, 1);
+    rectTile(g, "#", 28, 20, 12, 2);
+    rectTile(g, "E", 36, 19);
+    return {
+      name: "Glowing Pools",
+      sub: "Hop cleanly over the shallow magma pits",
+      palette: 1,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [],
+      tips: ["Leap across the glowing lava pits and land on the middle stone island!"],
+    };
+  }
+
+  function lvl3() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 7, 2);
+    rectTile(g, "~", 7, 21, 25, 1);
+    rectTile(g, "#", 9, 18, 4, 1);
+    rectTile(g, "#", 15, 16, 4, 1);
+    rectTile(g, "#", 21, 17, 4, 1);
+    rectTile(g, "#", 27, 18, 4, 1);
+    rectTile(g, "#", 32, 20, 8, 2);
+    rectTile(g, "E", 36, 19);
+    return {
+      name: "Stepping Stones",
+      sub: "Cross the wide magma lake on sturdy ledges",
+      palette: 2,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [],
+      tips: [],
+    };
+  }
+
+  function lvl4() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 14, 2);
+    rectTile(g, "~", 14, 21, 14, 1);
+    rectTile(g, "=", 11, 19);
+    rectTile(g, "#", 16, 14, 7, 1);
+    rectTile(g, "^", 20, 13, 1, 1);
+    rectTile(g, "#", 25, 16, 4, 1);
+    rectTile(g, "#", 28, 18, 12, 4);
+    rectTile(g, "E", 36, 17);
+    return {
+      name: "Bouncy Pad",
+      sub: "Step onto the cyan spring pad to launch high",
+      palette: 0,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [],
+      tips: ["Touch the cyan spring pad to launch up to the high ledge!"],
+    };
+  }
+
+  function lvl5() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 8, 2);
+    rectTile(g, "~", 8, 21, 23, 1);
+    rectTile(g, "#", 10, 19, 3, 1);
+    rectTile(g, "f", 15, 18, 3, 1);
+    rectTile(g, "#", 20, 17, 4, 1);
+    rectTile(g, "f", 26, 18, 3, 1);
+    rectTile(g, "#", 31, 19, 9, 3);
+    rectTile(g, "E", 36, 18);
+    return {
+      name: "Amber Cracks",
+      sub: "Cracked amber stone breaks shortly after you land",
+      palette: 1,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [],
+      tips: ["Cracked amber stone shakes for 0.75s before breaking, then reforms!"],
+    };
+  }
+
+  function lvl6() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 40, 2);
+    rectTile(g, "#", 10, 17, 12, 1);
+    rectTile(g, "^", 27, 19, 2, 1);
+    rectTile(g, "E", 36, 19);
+    return {
+      name: "Sawmill Path",
+      sub: "Jump cleanly over the patrolling sawblade",
+      palette: 2,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [hSaw(11, 20.5, 16, 75, 0.5)],
+      tips: [],
+    };
+  }
+
+  function lvl7() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 40, 2);
+    rectTile(g, "#", 9, 13, 10, 1);
+    rectTile(g, "v", 11, 14, 6, 1);
+    rectTile(g, "#", 22, 18, 4, 1);
+    rectTile(g, "^", 29, 19, 2, 1);
+    rectTile(g, "E", 36, 19);
+    return {
+      name: "Low Ceiling",
+      sub: "Run calmly under ceiling spikes — don't jump there",
+      palette: 0,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [],
+      tips: ["Run calmly right beneath the ceiling spikes — save your jump for after!"],
+    };
+  }
+
+  function lvl8() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 7, 2);
+    rectTile(g, "~", 7, 21, 25, 1);
+    rectTile(g, "#", 19, 18, 4, 4);
+    rectTile(g, "#", 32, 19, 8, 3);
+    rectTile(g, "E", 36, 18);
+    return {
+      name: "Sky Ferry",
+      sub: "Step aboard the floating obsidian lifts",
+      palette: 1,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        mPlat(8, 19, 14, 19, 4, 75),
+        mPlat(24, 18, 28, 18, 4, 80),
+      ],
+      tips: ["Ride the moving obsidian platforms across the magma!"],
+    };
+  }
+
+  function lvl9() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 9, 2);
+    rectTile(g, "~", 9, 21, 24, 1);
+    rectTile(g, "#", 16, 13, 7, 1);
+    rectTile(g, "^", 19, 12, 1, 1);
+    rectTile(g, "f", 25, 15, 3, 1);
+    rectTile(g, "#", 30, 17, 3, 1);
+    rectTile(g, "#", 33, 19, 7, 3);
+    rectTile(g, "E", 36, 18);
+    return {
+      name: "Elevator Shaft",
+      sub: "Ride the lift up, then descend across amber stone",
+      palette: 2,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [mPlat(10, 19, 10, 13, 4, 75)],
+      tips: [],
+    };
+  }
+
+  function lvl10() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 12, 2);
+    rectTile(g, "~", 12, 21, 14, 1);
+    rectTile(g, "f", 14, 18, 3, 1);
+    rectTile(g, "f", 19, 17, 3, 1);
+    rectTile(g, "#", 26, 18, 14, 4);
+    rectTile(g, "E", 36, 17);
+    return {
+      name: "Twin Blades",
+      sub: "Two horizontal saws guard either side of the pit",
+      palette: 0,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        hSaw(5, 10.5, 19, 85, 0.2),
+        hSaw(27, 33, 17, 90, 0.7),
+      ],
+      tips: [],
+    };
+  }
+
+  function lvl11() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 8, 2);
+    rectTile(g, "~", 8, 21, 24, 1);
+    rectTile(g, "#", 10, 18, 4, 1);
+    rectTile(g, "#", 17, 17, 5, 1);
+    rectTile(g, "#", 25, 16, 5, 1);
+    rectTile(g, "#", 32, 18, 8, 4);
+    rectTile(g, "E", 36, 17);
+    return {
+      name: "Vertical Slice",
+      sub: "Time your leaps past rising and falling blades",
+      palette: 1,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        vSaw(15.5, 13, 19, 85, 0.0),
+        vSaw(23.5, 12, 18, 90, 0.5),
+      ],
+      tips: [],
+    };
+  }
+
+  function lvl12() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 7, 2);
+    rectTile(g, "~", 7, 21, 26, 1);
+    rectTile(g, "#", 9, 18, 4, 1);
+    rectTile(g, "#", 15, 15, 5, 1);
+    rectTile(g, "^", 17, 14, 1, 1);
+    rectTile(g, "#", 22, 17, 4, 1);
+    rectTile(g, "=", 24, 16);
+    rectTile(g, "#", 27, 11, 5, 1);
+    rectTile(g, "#", 33, 13, 7, 9);
+    rectTile(g, "E", 36, 12);
+    return {
+      name: "Magma Staircase",
+      sub: "Climb across the lava canyon to the high spring",
+      palette: 2,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [],
+      tips: [],
+    };
+  }
+
+  function lvl13() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 6, 2);
+    rectTile(g, "~", 6, 21, 28, 1);
+    rectTile(g, "f", 8, 19, 3, 1);
+    rectTile(g, "f", 13, 17, 3, 1);
+    rectTile(g, "#", 18, 16, 5, 1);
+    rectTile(g, "f", 25, 15, 3, 1);
+    rectTile(g, "f", 30, 17, 3, 1);
+    rectTile(g, "#", 34, 19, 6, 3);
+    rectTile(g, "E", 37, 18);
+    return {
+      name: "Broken Causeway",
+      sub: "Chain amber bridges around a central saw island",
+      palette: 0,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [hSaw(18.5, 22, 15, 85, 0.5)],
+      tips: [],
+    };
+  }
+
+  function lvl14() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 8, 2);
+    rectTile(g, "~", 8, 21, 26, 1);
+    rectTile(g, "=", 6, 19);
+    rectTile(g, "#", 10, 13, 5, 1);
+    rectTile(g, "#", 28, 13, 5, 1);
+    rectTile(g, "#", 34, 15, 6, 7);
+    rectTile(g, "E", 37, 14);
+    return {
+      name: "Spring & Lift",
+      sub: "Launch upward onto the sky ferry and clear the blade",
+      palette: 1,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        mPlat(17, 13, 22, 13, 3, 90),
+        vSaw(26.5, 8, 15, 90, 0.3),
+      ],
+      tips: [],
+    };
+  }
+
+  function lvl15() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 11, 2);
+    rectTile(g, "#", 6, 14, 4, 1);
+    rectTile(g, "v", 6, 15, 4, 1);
+    rectTile(g, "~", 11, 21, 4, 1);
+    rectTile(g, "#", 15, 20, 10, 2);
+    rectTile(g, "~", 25, 21, 4, 1);
+    rectTile(g, "#", 29, 20, 11, 2);
+    rectTile(g, "#", 31, 14, 3, 1);
+    rectTile(g, "v", 31, 15, 3, 1);
+    rectTile(g, "E", 37, 19);
+    return {
+      name: "Tunnel of Steel",
+      sub: "Walk below the spike overhangs, jump the open pits",
+      palette: 2,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [hSaw(16, 23.5, 19, 95, 0.4)],
+      tips: [],
+    };
+  }
+
+  function lvl16() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 7, 2);
+    rectTile(g, "~", 7, 21, 27, 1);
+    rectTile(g, "#", 9, 18, 4, 1);
+    rectTile(g, "f", 16, 17, 3, 1);
+    rectTile(g, "#", 22, 16, 5, 1);
+    rectTile(g, "^", 24, 15, 1, 1);
+    rectTile(g, "f", 30, 17, 3, 1);
+    rectTile(g, "#", 34, 18, 6, 4);
+    rectTile(g, "E", 37, 17);
+    return {
+      name: "Clockwork Cavern",
+      sub: "Rhythm is key across three vertical blades",
+      palette: 0,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        vSaw(14.5, 11, 19, 95, 0.0),
+        vSaw(20.5, 10, 18, 100, 0.6),
+        vSaw(28.5, 11, 18, 100, 0.2),
+      ],
+      tips: [],
+    };
+  }
+
+  function lvl17() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 11, 2);
+    rectTile(g, "~", 11, 21, 28, 1);
+    rectTile(g, "#", 12, 18, 4, 1);
+    rectTile(g, "=", 14, 17);
+    rectTile(g, "#", 6, 12, 5, 1);
+    rectTile(g, "^", 8, 11, 1, 1);
+    rectTile(g, "#", 22, 11, 5, 1);
+    rectTile(g, "=", 25, 10);
+    rectTile(g, "#", 28, 7, 11, 1);
+    rectTile(g, "E", 36, 6);
+    return {
+      name: "Obsidian Ascent",
+      sub: "Bounce left, ride right, and finish high above",
+      palette: 1,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        mPlat(12, 11, 18, 11, 3, 95),
+        hSaw(28.6, 34, 6, 105, 0.0),
+      ],
+      tips: [],
+    };
+  }
+
+  function lvl18() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 7, 2);
+    rectTile(g, "~", 7, 21, 27, 1);
+    rectTile(g, "#", 13, 13, 5, 1);
+    rectTile(g, "f", 20, 14, 3, 1);
+    rectTile(g, "#", 30, 11, 4, 1);
+    rectTile(g, "#", 35, 13, 5, 9);
+    rectTile(g, "E", 37, 12);
+    return {
+      name: "Twin Elevators",
+      sub: "Ascend two vertical lifts across the molten abyss",
+      palette: 2,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        mPlat(8, 19, 8, 13, 3, 95),
+        hSaw(13.5, 17.5, 12, 95, 0.3),
+        mPlat(25, 16, 25, 10, 3, 100),
+      ],
+      tips: [],
+    };
+  }
+
+  function lvl19() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 6, 2);
+    rectTile(g, "~", 6, 21, 28, 1);
+    rectTile(g, "f", 7, 19, 3, 1);
+    rectTile(g, "f", 12, 18, 3, 1);
+    rectTile(g, "#", 17, 18, 3, 4);
+    rectTile(g, "=", 18, 17);
+    rectTile(g, "#", 27, 11, 6, 1);
+    rectTile(g, "#", 34, 14, 6, 8);
+    rectTile(g, "E", 37, 13);
+    return {
+      name: "Gauntlet of Ash",
+      sub: "Crumble, spring, elevator, and spinning steel",
+      palette: 0,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        vSaw(21.5, 8, 16, 105, 0.2),
+        mPlat(23, 15, 23, 10, 3, 95),
+        hSaw(27.6, 32.4, 10, 110, 0.6),
+      ],
+      tips: [],
+    };
+  }
+
+  function lvl20() {
+    const g = blankGrid();
+    rectTile(g, "#", 0, 20, 6, 2);
+    rectTile(g, "~", 6, 21, 28, 1);
+    rectTile(g, "f", 7, 18, 2, 1);
+    rectTile(g, "#", 11, 16, 4, 1);
+    rectTile(g, "=", 13, 15);
+    rectTile(g, "#", 24, 12, 5, 1);
+    rectTile(g, "f", 30, 13, 2, 1);
+    rectTile(g, "#", 34, 11, 6, 11);
+    rectTile(g, "E", 37, 10);
+    return {
+      name: "The Devil's Crown",
+      sub: "Hardest final trial — conquer every challenge",
+      palette: 1,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        mPlat(16, 11, 21, 11, 3, 110),
+        vSaw(19.5, 6, 15, 115, 0.4),
+        hSaw(24.6, 28.4, 11, 120, 0.0),
+        vSaw(32.8, 7, 14, 110, 0.2),
+      ],
+      tips: ["Final trial! Cross the moving lift, blades, and amber stone to the portal!"],
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // UI & Overlay Helpers
+  // --------------------------------------------------------------------------
+  function isAnyModalOpen() {
+    return isLocked || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || controlsModalOpen;
+  }
+
+  function isDefaultOrder() {
+    if (levelOrder.length !== LEVEL_COUNT) return false;
+    for (let i = 0; i < LEVEL_COUNT; i++) {
+      if (levelOrder[i] !== i) return false;
+    }
+    return true;
+  }
+
+  function formatOrderShort(arr) {
+    if (arr.length === LEVEL_COUNT && arr.every((v, i) => v === i)) return "1 - 20";
+    const s = arr.map((i) => i + 1).join(" → ");
+    return s.length > 28 ? `${arr.length} levels (${arr[0] + 1}→...→${arr[arr.length - 1] + 1})` : s;
+  }
+
+  function syncMenuChrome() {
+    const showMenu = state === State.TITLE && !isAnyModalOpen();
+    mainMenu.classList.toggle("active", showMenu);
+
+    const inGame = state === State.PLAY || state === State.DEAD || state === State.WON;
+    pauseBtn.classList.toggle("visible", inGame && !isLocked);
+
+    menuOrderSummary.textContent = formatOrderShort(levelOrder);
+    menuCloakSummary.textContent = CLOAK_THEMES[cloakIdx].name;
+    menuClearsSummary.textContent = String(totalClears);
+    menuTimeSummary.textContent = fmtTime(Math.ceil(Math.max(0.0, TIME_LIMIT - limitTime)));
+
+    settingsOrderSub.textContent = formatOrderShort(levelOrder);
+    settingsCloakSub.textContent = CLOAK_THEMES[cloakIdx].name;
+    settingsSoundSub.textContent = isMuted ? "Muted" : "Enabled";
+  }
+
+  // --------------------------------------------------------------------------
+  // Level loading & Custom Level Order
+  // --------------------------------------------------------------------------
+  function loadLevel(i, keepStats = false) {
+    levelIdx = i;
+    level = makeLevel(i);
+    if (!keepStats) {
+      bannerT = 2.4;
+      levelTime = 0.0;
+    }
+    grid = level.grid;
+    for (let y = 0; y < ROWS; y++) {
+      grid[y][0] = "#";
+      grid[y][COLS - 1] = "#";
+    }
+    for (let x = 0; x < COLS; x++) {
+      grid[0][x] = "#";
+    }
+    startCell = level.start;
+    blocksDirty = true;
+    crumbles.clear();
+    ents = [];
+    springAnim.clear();
+    standingPlat = null;
+
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if (grid[y][x] === "f") {
+          crumbles.set(cellKey(x, y), { x, y, state: 0, t: 0.0 });
+        }
+      }
+    }
+    for (const e of level.entities) {
+      ents.push({ ...e });
+    }
+
+    pos = { x: startCell.x * TS + TS / 2.0, y: (startCell.y + 1) * TS };
+    vel = { x: 0, y: 0 };
+  }
+
+  function beginPlay() {
+    state = State.PLAY;
+    isPaused = false;
+    fadeIn = 1.0;
+    jumpBuf = 0.0;
+    coyote = 0.0;
+    onGround = false;
+    standingPlat = null;
+    squash = { x: 1, y: 1 };
+    face = 1;
+    syncMenuChrome();
+  }
+
+  function startRunFromOrder() {
+    deaths = 0;
+    totalTime = 0.0;
+    orderPos = 0;
+    loadLevel(levelOrder[0]);
+    beginPlay();
+  }
+
+  function nextLevel() {
+    orderPos += 1;
+    if (orderPos >= levelOrder.length) {
+      state = State.END;
+      stateT = 0.0;
+      totalClears += 1;
+      localStorage.setItem(STORAGE_CLEARS_KEY, String(totalClears));
+      playSfx("win");
+      syncMenuChrome();
+    } else {
+      loadLevel(levelOrder[orderPos]);
+      beginPlay();
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Play Flow: Play -> Passcode (0000) -> Level Order (saved) -> Start
+  // --------------------------------------------------------------------------
+  function openPlayPassGate() {
+    if (isLocked) return;
+    playPassOpen = true;
+    keys.clear();
+    playPassError.textContent = "";
+    playPassInput.value = "";
+    playPassOverlay.classList.add("active");
+    syncMenuChrome();
+    setTimeout(() => playPassInput.focus(), 0);
+  }
+
+  function closePlayPassGate() {
+    playPassOpen = false;
+    playPassOverlay.classList.remove("active");
+    syncMenuChrome();
+  }
+
+  function submitPlayPasscode() {
+    if (playPassInput.value.trim() === PLAY_PASSCODE) {
+      closePlayPassGate();
+      openOrderModal("play");
+    } else {
+      playPassError.textContent = "Incorrect passcode.";
+      playPassInput.value = "";
+      playPassInput.focus();
+    }
+  }
+
+  playBtn.addEventListener("click", () => {
+    ensureAudio();
+    openPlayPassGate();
+    playBtn.blur();
+  });
+  playPassCancel.addEventListener("click", closePlayPassGate);
+  playPassSubmit.addEventListener("click", submitPlayPasscode);
+  playPassInput.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") submitPlayPasscode();
+    else if (e.key === "Escape") closePlayPassGate();
+  });
+
+  // --------------------------------------------------------------------------
+  // Level Reorder Modal
+  // --------------------------------------------------------------------------
+  function formatOrderText(arr) {
+    return arr.map((idx) => idx + 1).join(", ");
+  }
+
+  function parseOrderText(raw) {
+    const partsList = raw
+      .split(/[\s,;>→-]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (partsList.length === 0) {
+      return { ok: false, error: "Pick at least one level (1 to 20)." };
+    }
+    const parsed = [];
+    for (const token of partsList) {
+      if (!/^\d+$/.test(token)) {
+        return { ok: false, error: `"${token}" is not a valid level number (1-20).` };
+      }
+      const num = parseInt(token, 10);
+      if (num < 1 || num > LEVEL_COUNT) {
+        return { ok: false, error: `Level ${num} is out of range (1-${LEVEL_COUNT}).` };
+      }
+      parsed.push(num - 1);
+    }
+    return { ok: true, order: parsed };
+  }
+
+  function refreshOrderPreview() {
+    const res = parseOrderText(orderInput.value);
+    if (!res.ok) {
+      orderPreview.textContent = "Queue: (none)";
+      orderError.textContent = orderInput.value.trim() === "" ? "" : res.error;
+      return;
+    }
+    orderError.textContent = "";
+    orderPreview.textContent = `Queue (${res.order.length}): ${res.order.map((i) => i + 1).join(" → ")}`;
+  }
+
+  function openOrderModal(context = "play") {
+    if (isLocked) return;
+    orderContext = context;
+    orderModalOpen = true;
+    keys.clear();
+    orderInput.value = formatOrderText(levelOrder);
+    orderPlayBtn.textContent = context === "settings" ? "Save Order" : "Start Playing";
+    refreshOrderPreview();
+    orderOverlay.classList.add("active");
+    syncMenuChrome();
+    setTimeout(() => orderInput.focus(), 0);
+  }
+
+  function closeOrderModal() {
+    orderModalOpen = false;
+    orderOverlay.classList.remove("active");
+    syncMenuChrome();
+    canvas.focus();
+  }
+
+  function buildOrderGrid() {
+    orderGrid.innerHTML = "";
+    for (let i = 0; i < LEVEL_COUNT; i++) {
+      const info = makeLevel(i);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "lvl-pick-btn";
+      btn.innerHTML = `<span class="num">${i + 1}.</span>${info.name}<span class="nm">${info.sub}</span>`;
+      btn.addEventListener("click", () => {
+        const cur = orderInput.value.trim();
+        orderInput.value = cur ? `${cur}, ${i + 1}` : `${i + 1}`;
+        refreshOrderPreview();
+      });
+      orderGrid.appendChild(btn);
+    }
+  }
+
+  buildOrderGrid();
+  orderInput.addEventListener("input", refreshOrderPreview);
+  orderInput.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") {
+      orderPlayBtn.click();
+    } else if (e.key === "Escape") {
+      closeOrderModal();
+    }
+  });
+  orderClearBtn.addEventListener("click", () => {
+    orderInput.value = "";
+    refreshOrderPreview();
+    orderInput.focus();
+  });
+  orderResetBtn.addEventListener("click", () => {
+    orderInput.value = Array.from({ length: LEVEL_COUNT }, (_, idx) => idx + 1).join(", ");
+    refreshOrderPreview();
+  });
+  orderCloseBtn.addEventListener("click", closeOrderModal);
+  orderPlayBtn.addEventListener("click", () => {
+    const res = parseOrderText(orderInput.value);
+    if (!res.ok) {
+      orderError.textContent = res.error;
+      return;
+    }
+    levelOrder = res.order;
+    saveOrder(levelOrder);
+    const shouldStart = orderContext === "play";
+    closeOrderModal();
+    if (shouldStart) {
+      startRunFromOrder();
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Settings & Controls Modals
+  // --------------------------------------------------------------------------
+  function openSettings() {
+    settingsModalOpen = true;
+    syncMenuChrome();
+    settingsOverlay.classList.add("active");
+  }
+
+  function closeSettings() {
+    settingsModalOpen = false;
+    settingsOverlay.classList.remove("active");
+    syncMenuChrome();
+  }
+
+  settingsOpenBtn.addEventListener("click", () => {
+    ensureAudio();
+    openSettings();
+    settingsOpenBtn.blur();
+  });
+  settingsCloseBtn.addEventListener("click", closeSettings);
+  settingsEditOrder.addEventListener("click", () => {
+    closeSettings();
+    openOrderModal("settings");
+  });
+  settingsCloakBtn.addEventListener("click", () => {
+    cloakIdx = (cloakIdx + 1) % CLOAK_THEMES.length;
+    localStorage.setItem(STORAGE_CLOAK_KEY, String(cloakIdx));
+    syncMenuChrome();
+  });
+  settingsSoundBtn.addEventListener("click", () => {
+    isMuted = !isMuted;
+    localStorage.setItem(STORAGE_MUTE_KEY, isMuted ? "1" : "0");
+    if (masterGain) masterGain.gain.value = isMuted ? 0.0 : 0.5;
+    syncMenuChrome();
+  });
+  settingsResetStats.addEventListener("click", () => {
+    totalClears = 0;
+    localStorage.setItem(STORAGE_CLEARS_KEY, "0");
+    syncMenuChrome();
+  });
+
+  function openControls() {
+    controlsModalOpen = true;
+    syncMenuChrome();
+    controlsOverlay.classList.add("active");
+  }
+
+  function closeControls() {
+    controlsModalOpen = false;
+    controlsOverlay.classList.remove("active");
+    syncMenuChrome();
+  }
+
+  controlsOpenBtn.addEventListener("click", () => {
+    ensureAudio();
+    openControls();
+    controlsOpenBtn.blur();
+  });
+  controlsCloseBtn.addEventListener("click", closeControls);
+
+  menuCamBtn.addEventListener("click", () => {
+    ensureAudio();
+    toggleHandCam();
+    menuCamBtn.blur();
+  });
+
+  // --------------------------------------------------------------------------
+  // Emergency Pause (Pauses gameplay AND 10-minute session timer)
+  // --------------------------------------------------------------------------
+  function togglePause() {
+    if (isLocked || (state !== State.PLAY && state !== State.DEAD && state !== State.WON)) return;
+    isPaused = !isPaused;
+    saveSessionTime();
+    keys.clear();
+    pauseOverlay.classList.toggle("active", isPaused);
+    syncMenuChrome();
+  }
+
+  pauseBtn.addEventListener("click", () => {
+    togglePause();
+    pauseBtn.blur();
+  });
+  pauseResumeBtn.addEventListener("click", togglePause);
+  pauseRestartBtn.addEventListener("click", () => {
+    isPaused = false;
+    pauseOverlay.classList.remove("active");
+    loadLevel(levelIdx, true);
+    beginPlay();
+  });
+  pauseMenuBtn.addEventListener("click", () => {
+    isPaused = false;
+    pauseOverlay.classList.remove("active");
+    state = State.TITLE;
+    syncMenuChrome();
+  });
+
+  // --------------------------------------------------------------------------
+  // 10-Minute Lock & Passcode Unlock (1000)
+  // --------------------------------------------------------------------------
+  function lockGame() {
+    isLocked = true;
+    isPaused = false;
+    limitTime = TIME_LIMIT;
+    keys.clear();
+    pauseOverlay.classList.remove("active");
+    if (playPassOpen) closePlayPassGate();
+    if (orderModalOpen) closeOrderModal();
+    if (settingsModalOpen) closeSettings();
+    if (controlsModalOpen) closeControls();
+    localStorage.setItem(STORAGE_TIME_KEY, String(limitTime));
+    localStorage.setItem(STORAGE_LOCK_KEY, "1");
+    lockError.textContent = "";
+    passcodeInput.value = "";
+    lockOverlay.classList.add("active");
+    syncMenuChrome();
+    setTimeout(() => passcodeInput.focus(), 0);
+  }
+
+  function tryUnlock() {
+    if (passcodeInput.value.trim() === LOCK_PASSCODE) {
+      isLocked = false;
+      limitTime = 0.0;
+      localStorage.setItem(STORAGE_TIME_KEY, "0");
+      localStorage.setItem(STORAGE_LOCK_KEY, "0");
+      lockError.textContent = "";
+      passcodeInput.value = "";
+      lockOverlay.classList.remove("active");
+      syncMenuChrome();
+      canvas.focus();
+    } else {
+      lockError.textContent = "Incorrect passcode.";
+      passcodeInput.value = "";
+      passcodeInput.focus();
+    }
+  }
+
+  unlockBtn.addEventListener("click", tryUnlock);
+  passcodeInput.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") {
+      tryUnlock();
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Hand Cam (Browser MediaPipe Hands + Resilient Local Motion Fallback)
+  // --------------------------------------------------------------------------
+  const FINGER_JOINTS = [[8, 6, 5], [12, 10, 9], [16, 14, 13], [20, 18, 17]];
+  const HAND_CONNECTIONS = [
+    [0, 1], [1, 2], [2, 3], [3, 4],
+    [0, 5], [5, 6], [6, 7], [7, 8],
+    [5, 9], [9, 10], [10, 11], [11, 12],
+    [9, 13], [13, 14], [14, 15], [15, 16],
+    [13, 17], [17, 18], [18, 19], [19, 20],
+    [0, 17],
+  ];
+
+  function lmDist(a, b, aspect = 1.0) {
+    return Math.hypot((a.x - b.x) * aspect, a.y - b.y);
+  }
+
+  function isOpenPalm(lms) {
+    const aspect = camProcCanvas.height > 0 ? camProcCanvas.width / camProcCanvas.height : 1.0;
+    const wrist = lms[0];
+    if (lmDist(wrist, lms[9], aspect) < 0.04) return false;
+    let extended = 0;
+    for (const [tipIdx, pipIdx, mcpIdx] of FINGER_JOINTS) {
+      const dTip = lmDist(wrist, lms[tipIdx], aspect);
+      const dPip = lmDist(wrist, lms[pipIdx], aspect);
+      const dMcp = lmDist(wrist, lms[mcpIdx], aspect);
+      if (dTip > dPip * 1.03 && dTip > dMcp * 1.12) {
+        extended += 1;
+      }
+    }
+    return extended >= 3;
+  }
+
+  function drawCamPreview(lms) {
+    const pw = camPreview.width;
+    const ph = camPreview.height;
+    camCtx.save();
+    camCtx.translate(pw, 0);
+    camCtx.scale(-1, 1);
+    camCtx.drawImage(camVideo, 0, 0, pw, ph);
+    camCtx.restore();
+
+    const dzL = clamp((gCenter - GESTURE_DEADZONE) * pw, 0, pw);
+    const dzR = clamp((gCenter + GESTURE_DEADZONE) * pw, 0, pw);
+    camCtx.strokeStyle = "rgba(180, 180, 220, 0.45)";
+    camCtx.lineWidth = 1;
+    camCtx.strokeRect(dzL, 0, dzR - dzL, ph);
+    camCtx.beginPath();
+    camCtx.moveTo(clamp(gCenter * pw, 0, pw), 0);
+    camCtx.lineTo(clamp(gCenter * pw, 0, pw), ph);
+    camCtx.stroke();
+
+    if (lms) {
+      const pts = lms.map((lm) => [(1.0 - lm.x) * pw, lm.y * ph]);
+      camCtx.strokeStyle = "rgba(180, 120, 255, 0.85)";
+      camCtx.lineWidth = 1.5;
+      for (const [a, b] of HAND_CONNECTIONS) {
+        camCtx.beginPath();
+        camCtx.moveTo(pts[a][0], pts[a][1]);
+        camCtx.lineTo(pts[b][0], pts[b][1]);
+        camCtx.stroke();
+      }
+      for (let i = 0; i < pts.length; i++) {
+        camCtx.fillStyle = i === 9 ? "#00ffb4" : "#ffdcb4";
+        camCtx.beginPath();
+        camCtx.arc(pts[i][0], pts[i][1], i === 9 ? 3.5 : 2, 0, Math.PI * 2);
+        camCtx.fill();
+      }
+    } else if (gFallbackMode && gHand) {
+      camCtx.fillStyle = gPalm ? "#50ff78" : "#00ffb4";
+      camCtx.beginPath();
+      camCtx.arc(gX * pw, gFallbackY * ph, 6, 0, Math.PI * 2);
+      camCtx.fill();
+    }
+
+    let label = "NO HAND";
+    let col = "#ff5a5a";
+    if (gHand) {
+      if (gPalm) {
+        label = "PALM - JUMP";
+        col = "#50ff78";
+      } else if (gX < gCenter - GESTURE_DEADZONE) {
+        label = "LEFT";
+        col = "#ffc850";
+      } else if (gX > gCenter + GESTURE_DEADZONE) {
+        label = "RIGHT";
+        col = "#ffc850";
+      } else {
+        label = "CENTER";
+        col = "#dce0ff";
+      }
+    }
+    camCtx.font = "bold 11px system-ui, sans-serif";
+    camCtx.fillStyle = "rgba(0,0,0,0.65)";
+    camCtx.fillText(label, 7, 16);
+    camCtx.fillStyle = col;
+    camCtx.fillText(label, 6, 15);
+
+    camCtx.font = "10px system-ui, sans-serif";
+    camCtx.fillStyle = "rgba(255,255,255,0.75)";
+    camCtx.fillText("Click or C: recenter", 6, ph - 6);
+  }
+
+  function processLandmarks(lms) {
+    if (lms) {
+      gLastLms = lms;
+      gAge = 0.0;
+      const rawX = 1.0 - (lms[9].x + lms[0].x) * 0.5;
+      gSmoothedX = gSmoothedX === null ? rawX : GESTURE_ALPHA * rawX + (1.0 - GESTURE_ALPHA) * gSmoothedX;
+      gX = clamp(gSmoothedX, 0.0, 1.0);
+      gHand = true;
+      gPalm = isOpenPalm(lms);
+    } else {
+      gLastLms = null;
+      if (gAge > GESTURE_HOLD_GRACE) {
+        gHand = false;
+        gPalm = false;
+      }
+    }
+  }
+
+  function fallbackDetectHand() {
+    const w = camProcCanvas.width;
+    const h = camProcCanvas.height;
+    const img = camProcCtx.getImageData(0, 0, w, h).data;
+    const step = 4;
+    const cols = Math.floor(w / step);
+    const rows = Math.floor(h / step);
+    const gray = new Float32Array(cols * rows);
+
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    let idx = 0;
+
+    for (let gy = 0; gy < rows; gy++) {
+      for (let gx = 0; gx < cols; gx++) {
+        const p = (gy * step * w + gx * step) * 4;
+        const lum = img[p] * 0.299 + img[p + 1] * 0.587 + img[p + 2] * 0.114;
+        gray[idx] = lum;
+        if (gPrevGrayFrame && gPrevGrayFrame.length === gray.length && Math.abs(lum - gPrevGrayFrame[idx]) > 20) {
+          sumX += 1.0 - gx / cols;
+          sumY += gy / rows;
+          count += 1;
+        }
+        idx += 1;
+      }
+    }
+    gPrevGrayFrame = gray;
+
+    if (count >= 14) {
+      const mx = sumX / count;
+      const my = sumY / count;
+      gSmoothedX = gSmoothedX === null ? mx : GESTURE_ALPHA * mx + (1.0 - GESTURE_ALPHA) * gSmoothedX;
+      gX = clamp(gSmoothedX, 0.0, 1.0);
+      gFallbackY = lerp(gFallbackY, my, 0.4);
+      gHand = true;
+      gAge = 0.0;
+      gPalm = gFallbackY < 0.38;
+    } else if (gAge > GESTURE_HOLD_GRACE) {
+      gPalm = false;
+    }
+  }
+
+  async function initLandmarker(forceCpu = true) {
+    if (!visionModule) {
+      visionModule = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+    }
+    if (!visionFileset) {
+      visionFileset = await visionModule.FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      );
+    }
+    if (handLandmarker) {
+      try {
+        handLandmarker.close();
+      } catch (_) {}
+      handLandmarker = null;
+    }
+    const modelUrl =
+      "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+    const baseOpts = {
+      runningMode: "VIDEO",
+      numHands: 1,
+      minHandDetectionConfidence: 0.42,
+      minHandPresenceConfidence: 0.42,
+      minTrackingConfidence: 0.42,
+    };
+
+    if (!forceCpu && !gForceCpu) {
+      try {
+        handLandmarker = await visionModule.HandLandmarker.createFromOptions(visionFileset, {
+          ...baseOpts,
+          baseOptions: { modelAssetPath: modelUrl, delegate: "GPU" },
+        });
+        return;
+      } catch (_) {
+        gForceCpu = true;
+      }
+    }
+
+    handLandmarker = await visionModule.HandLandmarker.createFromOptions(visionFileset, {
+      ...baseOpts,
+      baseOptions: { modelAssetPath: modelUrl, delegate: "CPU" },
+    });
+  }
+
+  async function openCameraStream() {
+    if (camStream) {
+      for (const t of camStream.getTracks()) t.stop();
+      camStream = null;
+    }
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        audio: false,
+      });
+    } catch (_) {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: false,
+      });
+    }
+    const track = camStream.getVideoTracks()[0];
+    if (track) {
+      track.onended = () => {
+        if (!gCamActive || gRestartingCam) return;
+        restartCameraStream();
+      };
+    }
+    camVideo.srcObject = camStream;
+    await camVideo.play();
+    gLastVideoTime = -1;
+    gLastDetectVideoTime = -1;
+    gLastFrameAdvanceAt = performance.now();
+  }
+
+  async function restartCameraStream() {
+    if (gRestartingCam || !gCamActive) return;
+    gRestartingCam = true;
+    try {
+      await openCameraStream();
+    } catch (_) {
+      gCamActive = false;
+      gEnabled = false;
+      gHand = false;
+      gPalm = false;
+      gPrevPalm = false;
+      camPreview.classList.remove("active");
+      camBtn.textContent = "Cam Lost - Click (G)";
+    } finally {
+      gRestartingCam = false;
+    }
+  }
+
+  async function recreateLandmarker() {
+    if (gRecreatingLandmarker) return;
+    gRecreatingLandmarker = true;
+    gForceCpu = true;
+    try {
+      await initLandmarker(true);
+      gDetectErrors = 0;
+    } catch (_) {
+      gFallbackMode = true;
+      camBtn.textContent = "Hand Cam: Motion (G)";
+    } finally {
+      gRecreatingLandmarker = false;
+    }
+  }
+
+  function scheduleCamPump() {
+    if (gPumpRafId) cancelAnimationFrame(gPumpRafId);
+    gPumpRafId = requestAnimationFrame(pumpCamFrame);
+  }
+
+  function pumpCamFrame() {
+    gPumpRafId = 0;
+    if (!gCamActive) return;
+    scheduleCamPump();
+
+    if (!gEnabled) return;
+
+    const now = performance.now();
+    if (camVideo.paused && camStream && camStream.active) {
+      camVideo.play().catch(() => {});
+    }
+
+    if (camVideo.readyState >= 2 && camVideo.videoWidth > 0 && camVideo.videoHeight > 0) {
+      if (camVideo.currentTime !== gLastVideoTime) {
+        gLastVideoTime = camVideo.currentTime;
+        gLastFrameAdvanceAt = now;
+      } else if (!document.hidden && now - gLastFrameAdvanceAt > 6000 && !gRestartingCam) {
+        gLastFrameAdvanceAt = now;
+        restartCameraStream();
+        return;
+      }
+
+      const isNewFrame = camVideo.currentTime !== gLastDetectVideoTime;
+      if (isNewFrame) drawCamPreview(gLastLms);
+      if (isNewFrame && now - gLastDetectAt >= 20) {
+        gLastDetectAt = now;
+        gLastDetectVideoTime = camVideo.currentTime;
+
+        const targetW = 256;
+        const targetH = Math.max(144, Math.round((targetW * camVideo.videoHeight) / camVideo.videoWidth));
+        if (camProcCanvas.width !== targetW || camProcCanvas.height !== targetH) {
+          camProcCanvas.width = targetW;
+          camProcCanvas.height = targetH;
+          gPrevGrayFrame = null;
+        }
+        camProcCtx.drawImage(camVideo, 0, 0, targetW, targetH);
+
+        if (gFallbackMode) {
+          fallbackDetectHand();
+        } else if (handLandmarker && !gRecreatingLandmarker) {
+          const detectTs = Math.max(gLastDetectTs + 1, Math.round(now));
+          gLastDetectTs = detectTs;
+          try {
+            const res = handLandmarker.detectForVideo(camProcCanvas, detectTs);
+            gDetectErrors = 0;
+            const lms = res && res.landmarks && res.landmarks[0];
+            processLandmarks(lms || null);
+          } catch (_) {
+            gDetectErrors += 1;
+            if (gDetectErrors >= 3) {
+              recreateLandmarker();
+            }
+          }
+        }
+      }
+    }
+  }
+
+  async function startHandCam() {
+    if (gCamActive || gCamStarting) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      camBtn.textContent = "No Camera API";
+      return;
+    }
+    gCamStarting = true;
+    gFallbackMode = false;
+    camBtn.textContent = "Starting Cam...";
+    try {
+      await openCameraStream();
+      camBtn.textContent = "Loading Hand AI...";
+      try {
+        await initLandmarker(gForceCpu);
+        camBtn.textContent = "Hand Cam: ON (G)";
+      } catch (_) {
+        gFallbackMode = true;
+        camBtn.textContent = "Hand Cam: Motion (G)";
+      }
+
+      gCamActive = true;
+      gEnabled = true;
+      gDetectErrors = 0;
+      gLastDetectAt = 0;
+      gLastVideoTime = camVideo.currentTime;
+      gLastDetectVideoTime = -1;
+      gLastFrameAdvanceAt = performance.now();
+      camPreview.classList.add("active");
+      scheduleCamPump();
+    } catch (err) {
+      const msg = err && err.name === "NotAllowedError" ? "Cam Permission Denied" : "No Camera Found";
+      camBtn.textContent = `${msg} (G)`;
+      gEnabled = false;
+      gCamActive = false;
+    } finally {
+      gCamStarting = false;
+    }
+  }
+
+  function toggleHandCam() {
+    if (!gCamActive) {
+      startHandCam();
+      return;
+    }
+    gEnabled = !gEnabled;
+    if (gEnabled) {
+      gLastFrameAdvanceAt = performance.now();
+      gLastVideoTime = camVideo.currentTime;
+      gLastDetectVideoTime = -1;
+      camPreview.classList.add("active");
+      camBtn.textContent = gFallbackMode ? "Hand Cam: Motion (G)" : "Hand Cam: ON (G)";
+      scheduleCamPump();
+    } else {
+      camPreview.classList.remove("active");
+      camBtn.textContent = "Hand Cam: OFF (G)";
+      gHand = false;
+      gPalm = false;
+      gPrevPalm = false;
+    }
+  }
+
+  camBtn.addEventListener("click", () => {
+    ensureAudio();
+    toggleHandCam();
+    camBtn.blur();
+  });
+
+  camPreview.addEventListener("click", () => {
+    if (gHand) gCenter = gX;
+  });
+
+  function pollGesture(dt) {
+    gJumpCooldown = Math.max(0.0, gJumpCooldown - dt);
+    if (!gEnabled || !gCamActive || isAnyModalOpen()) {
+      gHand = false;
+      gPalm = false;
+      gPrevPalm = false;
+      return;
+    }
+    gAge += dt;
+    if (gAge > GESTURE_TIMEOUT) {
+      gHand = false;
+      gPalm = false;
+      gPrevPalm = false;
+      return;
+    }
+    if (!gHand) return;
+    if (gPalm && !gPrevPalm && gJumpCooldown <= 0.0 && (state === State.PLAY || state === State.DEAD)) {
+      pressJump(0.18);
+      gJumpCooldown = 0.16;
+    }
+    gPrevPalm = gPalm;
+  }
+
+  // --------------------------------------------------------------------------
+  // Input
+  // --------------------------------------------------------------------------
+  const keys = new Set();
+
+  function pressJump(bufTime = 0.12) {
+    if (state === State.TITLE) {
+      openPlayPassGate();
+    } else if (state === State.END) {
+      startRunFromOrder();
+    } else {
+      jumpBuf = Math.max(jumpBuf, bufTime);
+    }
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (isLocked) return;
+
+    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !controlsModalOpen) {
+      e.preventDefault();
+      togglePause();
+      return;
+    }
+
+    if (isAnyModalOpen()) {
+      if (e.code === "Escape") {
+        if (isPaused) togglePause();
+        else if (playPassOpen) closePlayPassGate();
+        else if (orderModalOpen) closeOrderModal();
+        else if (settingsModalOpen) closeSettings();
+        else if (controlsModalOpen) closeControls();
+      }
+      return;
+    }
+
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
+      e.preventDefault();
+    }
+    ensureAudio();
+    if (e.repeat) return;
+    keys.add(e.code);
+
+    const isJump = e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW" || e.code === "KeyZ";
+    if (isJump) {
+      pressJump();
+    } else if (e.code === "KeyG") {
+      toggleHandCam();
+      return;
+    } else if (e.code === "KeyC") {
+      gCenter = gX;
+      return;
+    }
+
+    if (state === State.TITLE || state === State.END) {
+      if (e.code === "Enter") {
+        if (state === State.TITLE) openPlayPassGate();
+        else startRunFromOrder();
+      }
+    } else if (state === State.PLAY || state === State.DEAD) {
+      if (e.code === "KeyR") {
+        loadLevel(levelIdx, true);
+        beginPlay();
+      } else if (e.code === "KeyN") {
+        nextLevel();
+      } else if (e.code === "Escape") {
+        state = State.TITLE;
+        syncMenuChrome();
+      }
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    keys.delete(e.code);
+  });
+
+  window.addEventListener("blur", () => {
+    keys.clear();
+  });
+
+  // --------------------------------------------------------------------------
+  // Physics & World Update
+  // --------------------------------------------------------------------------
+  function isSolid(cx, cy) {
+    if (cx < 0 || cx >= COLS || cy < 0) return true;
+    if (cy >= ROWS) return false;
+    const c = grid[cy][cx];
+    return c === "#" || c === "f";
+  }
+
+  function resolveX() {
+    const l = Math.floor((pos.x - PW / 2.0) / TS);
+    const r = Math.floor((pos.x + PW / 2.0 - 0.01) / TS);
+    const t = Math.floor((pos.y - PH) / TS);
+    const b = Math.floor((pos.y - 0.01) / TS);
+    for (let cy = t; cy <= b; cy++) {
+      for (let cx = l; cx <= r; cx++) {
+        if (isSolid(cx, cy)) {
+          if (cx * TS + TS / 2.0 > pos.x) {
+            pos.x = cx * TS - PW / 2.0;
+          } else {
+            pos.x = (cx + 1) * TS + PW / 2.0;
+          }
+          vel.x = 0.0;
+          return;
+        }
+      }
+    }
+  }
+
+  function resolveY(prevY) {
+    const l = Math.floor((pos.x - PW / 2.0 + 0.01) / TS);
+    const r = Math.floor((pos.x + PW / 2.0 - 0.01) / TS);
+    const t = Math.floor((pos.y - PH) / TS);
+    const b = Math.floor((pos.y - 0.01) / TS);
+    for (let cy = t; cy <= b; cy++) {
+      for (let cx = l; cx <= r; cx++) {
+        if (isSolid(cx, cy)) {
+          if (cy * TS + TS / 2.0 > pos.y - PH / 2.0) {
+            pos.y = cy * TS;
+            onGround = true;
+          } else {
+            pos.y = (cy + 1) * TS + PH;
+          }
+          vel.y = 0.0;
+          return;
+        }
+      }
+    }
+
+    if (vel.y >= 0.0) {
+      const pL = pos.x - PW / 2.0 + 2.0;
+      const pR = pos.x + PW / 2.0 - 2.0;
+      for (const e of ents) {
+        if (e.type !== "plat") continue;
+        if (pR > e.x && pL < e.x + e.w) {
+          const prevPlatY = e.y - e.dy;
+          if (prevY <= prevPlatY + 6.0 && pos.y >= e.y) {
+            pos.y = e.y;
+            vel.y = 0.0;
+            onGround = true;
+            standingPlat = e;
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  function updateMovingEntities(dt) {
+    for (const e of ents) {
+      if (e.type === "saw") {
+        const prev = e.axis === "x" ? e.x : e.y;
+        let next = prev + e.dir * e.speed * dt;
+        if (next >= e.max) {
+          next = e.max;
+          e.dir = -1;
+        } else if (next <= e.min) {
+          next = e.min;
+          e.dir = 1;
+        }
+        if (e.axis === "x") e.x = next;
+        else e.y = next;
+        e.rot += dt * 13.0 * (e.dir || 1);
+      } else if (e.type === "plat") {
+        const dist = Math.hypot(e.x1 - e.x0, e.y1 - e.y0);
+        if (dist > 0.1) {
+          const oldX = e.x;
+          const oldY = e.y;
+          e.t += (e.dir * e.speed * dt) / dist;
+          if (e.t >= 1.0) {
+            e.t = 1.0;
+            e.dir = -1;
+          } else if (e.t <= 0.0) {
+            e.t = 0.0;
+            e.dir = 1;
+          }
+          const eased = 0.5 - 0.5 * Math.cos(e.t * Math.PI);
+          e.x = lerp(e.x0, e.x1, eased);
+          e.y = lerp(e.y0, e.y1, eased);
+          e.dx = e.x - oldX;
+          e.dy = e.y - oldY;
+        }
+      }
+    }
+  }
+
+  function updateCrumbleBlocks(dt, playing) {
+    for (const f of crumbles.values()) {
+      const ccx = f.x * TS + TS / 2.0;
+      if (f.state === 0) {
+        if (
+          playing &&
+          onGround &&
+          Math.abs(f.y * TS - pos.y) < 2.0 &&
+          Math.abs(ccx - pos.x) < TS / 2.0 + PW / 2.0 - 2.0
+        ) {
+          f.state = 1;
+          f.t = CRUMBLE_DELAY;
+        }
+      } else if (f.state === 1) {
+        f.t -= dt;
+        if (Math.random() < dt * 16) {
+          burst(
+            { x: ccx + randRange(-10, 10), y: f.y * TS + TS },
+            1,
+            [[1.0, 0.65, 0.25]],
+            40.0,
+            280.0,
+            0.35,
+            3.0
+          );
+        }
+        if (f.t <= 0.0) {
+          f.state = 2;
+          f.t = CRUMBLE_RESPAWN;
+          grid[f.y][f.x] = ".";
+          blocksDirty = true;
+          playSfx("vanish");
+          burst(
+            { x: ccx, y: f.y * TS + 16 },
+            10,
+            [[0.85, 0.45, 0.2], [0.4, 0.2, 0.35]],
+            130.0,
+            900.0,
+            0.6,
+            5.5
+          );
+        }
+      } else if (f.state === 2) {
+        f.t -= dt;
+        if (f.t <= 0.0) {
+          const pr = { x: pos.x - PW / 2.0, y: pos.y - PH, w: PW, h: PH };
+          const br = { x: f.x * TS, y: f.y * TS, w: TS, h: TS };
+          if (!rectsIntersect(pr, br)) {
+            f.state = 0;
+            f.t = 0.0;
+            grid[f.y][f.x] = "f";
+            blocksDirty = true;
+            playSfx("respawn");
+            burst({ x: ccx, y: f.y * TS + 16 }, 6, [[1.0, 0.78, 0.35]], 60.0, -40.0, 0.35, 3.0);
+          } else {
+            f.t = 0.15;
+          }
+        }
+      }
+    }
+  }
+
+  function updatePlayer(dt) {
+    if (standingPlat) {
+      pos.x += standingPlat.dx;
+      pos.y += standingPlat.dy;
+    }
+
+    let dir = 0.0;
+    if (keys.has("ArrowLeft") || keys.has("KeyA")) dir -= 1.0;
+    if (keys.has("ArrowRight") || keys.has("KeyD")) dir += 1.0;
+    if (dir === 0.0 && gEnabled && gHand) {
+      const off = gX - gCenter;
+      const mag = Math.abs(off);
+      if (mag > GESTURE_DEADZONE) {
+        const norm = clamp((mag - GESTURE_DEADZONE) / (GESTURE_FULL - GESTURE_DEADZONE), 0.0, 1.0);
+        dir = Math.sign(off) * (0.55 + 0.45 * norm);
+      }
+    }
+
+    if (dir !== 0.0) face = dir > 0.0 ? 1 : -1;
+    let acc = onGround ? ACC_G : ACC_A;
+    if (dir === 0.0) acc = onGround ? FRIC_G : FRIC_A;
+    vel.x = moveToward(vel.x, dir * RUN, acc * dt);
+
+    jumpBuf -= dt;
+    coyote -= dt;
+    if (onGround) coyote = 0.11;
+
+    // Consistent full-height jump on every tap or hold
+    if (jumpBuf > 0.0 && coyote > 0.0) {
+      vel.y = JUMP_V;
+      jumpBuf = 0.0;
+      coyote = 0.0;
+      onGround = false;
+      standingPlat = null;
+      squash = { x: 0.72, y: 1.28 };
+      playSfx("jump");
+      burst(pos, 6, [[0.35, 0.9, 1.0, 0.8]], 75.0, 100.0, 0.3, 3.2);
+    }
+    vel.y = Math.min(vel.y + GRAV * dt, MAX_FALL);
+
+    const wasGround = onGround;
+    const impact = vel.y;
+    const prevY = pos.y;
+    pos.x += vel.x * dt;
+    resolveX();
+    pos.y += vel.y * dt;
+    onGround = false;
+    standingPlat = null;
+    resolveY(prevY);
+
+    if (onGround && !wasGround && impact > 240.0) {
+      squash = { x: 1.28, y: 0.72 };
+      playSfx("land");
+      burst(pos, 6, [[0.85, 0.85, 1.0, 0.7]], 85.0, 100.0, 0.3, 3.2);
+    }
+
+    const sLerp = Math.min(1.0, dt * 14.0);
+    squash.x = lerp(squash.x, 1.0, sLerp);
+    squash.y = lerp(squash.y, 1.0, sLerp);
+
+    if (onGround && Math.abs(vel.x) > 15.0) {
+      animT += dt * Math.abs(vel.x) / RUN;
+      if (Math.abs(vel.x) > 120 && Math.random() < dt * 12) {
+        burst(pos, 1, [[0.55, 0.85, 1.0, 0.45]], 35.0, 20.0, 0.25, 2.5);
+      }
+    }
+    if (pos.y > H + 40.0) {
+      die("Fell into the abyss!");
+    }
+  }
+
+  function rectsIntersect(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function circleHitsRect(cx, cy, rad, r) {
+    const nx = clamp(cx, r.x, r.x + r.w);
+    const ny = clamp(cy, r.y, r.y + r.h);
+    return Math.hypot(nx - cx, ny - cy) < rad;
+  }
+
+  function checkHazards() {
+    const pr = { x: pos.x - PW / 2.0 + 3.0, y: pos.y - PH + 4.0, w: PW - 6.0, h: PH - 6.0 };
+    const l = clamp(Math.floor(pr.x / TS), 0, COLS - 1);
+    const r = clamp(Math.floor((pr.x + pr.w) / TS), 0, COLS - 1);
+    const t = clamp(Math.floor(pr.y / TS), 0, ROWS - 1);
+    const b = clamp(Math.floor((pr.y + pr.h) / TS), 0, ROWS - 1);
+
+    for (let cy = t; cy <= b; cy++) {
+      for (let cx = l; cx <= r; cx++) {
+        const c = grid[cy][cx];
+        const px = cx * TS;
+        const py = cy * TS;
+        if (c === "^") {
+          if (rectsIntersect(pr, { x: px + 5, y: py + 13, w: 22, h: 19 })) {
+            die("");
+            return;
+          }
+        } else if (c === "v") {
+          if (rectsIntersect(pr, { x: px + 5, y: py, w: 22, h: 19 })) {
+            die("");
+            return;
+          }
+        } else if (c === "~") {
+          if (rectsIntersect(pr, { x: px + 2, y: py + 8, w: 28, h: 24 })) {
+            die("Melted in molten lava!");
+            return;
+          }
+        } else if (c === "E") {
+          if (rectsIntersect(pr, { x: px + 5, y: py + 2, w: 22, h: 30 })) {
+            win({ x: px + 16, y: py + 16 });
+            return;
+          }
+        } else if (c === "=") {
+          if (rectsIntersect(pr, { x: px + 2, y: py + 16, w: 28, h: 16 }) && vel.y >= -50.0) {
+            vel.y = SPRING_V;
+            onGround = false;
+            standingPlat = null;
+            coyote = 0.0;
+            squash = { x: 0.7, y: 1.35 };
+            springAnim.set(cellKey(cx, cy), 0.32);
+            playSfx("boing");
+            burst({ x: px + 16, y: py + 18 }, 10, [[0.35, 0.95, 1.0], [1.0, 0.9, 0.4]], 140.0, 180.0, 0.4, 3.5);
+          }
+        }
+      }
+    }
+
+    for (const e of ents) {
+      if (e.type === "saw") {
+        if (circleHitsRect(e.x, e.y, 13.0, pr)) {
+          die("Sliced by a sawblade!");
+          return;
+        }
+      }
+    }
+  }
+
+  function die(msg) {
+    if (state !== State.PLAY) return;
+    state = State.DEAD;
+    stateT = 0.0;
+    deaths += 1;
+    shake = 14.0;
+    flash = 0.35;
+    taunt = msg !== "" ? msg : taunts[Math.floor(Math.random() * taunts.length)];
+    burst(
+      { x: pos.x, y: pos.y - PH * 0.5 },
+      52,
+      [[0.3, 0.88, 1.0], [1.0, 0.75, 0.3], [0.95, 0.3, 0.4]],
+      330.0,
+      900.0,
+      0.9,
+      5.5
+    );
+    playSfx("die");
+  }
+
+  function win(at) {
+    if (state !== State.PLAY) return;
+    state = State.WON;
+    stateT = 0.0;
+    playSfx("win");
+    burst(
+      at,
+      70,
+      [[1, 0.85, 0.3], [1, 0.45, 0.55], [0.6, 0.92, 1.0], [1, 1, 1]],
+      400.0,
+      700.0,
+      1.1,
+      5.5
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // Particles & Embers
+  // --------------------------------------------------------------------------
+  function burst(p, n, cols, spd, grav, life, size) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = randRange(0.3, 1.0) * spd;
+      parts.push({
+        x: p.x,
+        y: p.y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        l: life * randRange(0.6, 1.0),
+        m: life,
+        c: cols[Math.floor(Math.random() * cols.length)],
+        s: size * randRange(0.6, 1.2),
+        g: grav,
+      });
+    }
+  }
+
+  function updateParticles(dt) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const pt = parts[i];
+      pt.l -= dt;
+      if (pt.l <= 0.0) {
+        parts.splice(i, 1);
+        continue;
+      }
+      pt.vy += pt.g * dt;
+      pt.vx *= 1.0 - 1.2 * dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+    }
+  }
+
+  function updateEmbers(dt) {
+    for (const e of embers) {
+      e.y -= e.s * dt;
+      e.x += Math.sin(clock + e.ph) * 14.0 * dt;
+      if (e.y < -12.0) {
+        e.y = H + 12.0;
+        e.x = randRange(0.0, W);
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Drawing
+  // --------------------------------------------------------------------------
+  const PALETTES = [
+    { top: [0.09, 0.04, 0.16], mid: [0.16, 0.05, 0.18], bot: [0.30, 0.06, 0.14], trim: [0.88, 0.28, 0.65], spire: [0.06, 0.02, 0.11] },
+    { top: [0.12, 0.04, 0.14], mid: [0.22, 0.06, 0.14], bot: [0.38, 0.09, 0.09], trim: [1.0, 0.42, 0.25], spire: [0.08, 0.02, 0.09] },
+    { top: [0.07, 0.05, 0.18], mid: [0.14, 0.07, 0.24], bot: [0.26, 0.08, 0.20], trim: [0.68, 0.42, 1.0], spire: [0.05, 0.03, 0.12] },
+  ];
+
+  function resetTf() {
+    ctx.setTransform(1, 0, 0, 1, camOff.x, camOff.y);
+  }
+
+  function drawText(s, x, y, size, col, align = "left", width = -1) {
+    ctx.font = `bold ${size}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+    ctx.textBaseline = "alphabetic";
+    let drawX = x;
+    if (align === "center") {
+      ctx.textAlign = "center";
+      drawX = x + (width > 0 ? width / 2.0 : 0);
+    } else if (align === "right") {
+      ctx.textAlign = "right";
+      drawX = x + (width > 0 ? width : 0);
+    } else {
+      ctx.textAlign = "left";
+    }
+    const alpha = col[3] !== undefined ? col[3] : 1.0;
+    ctx.fillStyle = rgba(0, 0, 0, alpha * 0.65);
+    ctx.fillText(s, drawX + 2, y + 2);
+    ctx.fillStyle = rgba(col[0], col[1], col[2], alpha);
+    ctx.fillText(s, drawX, y);
+  }
+
+  // Static art is painted once to offscreen canvases and then copied each frame
+  const PAD = 20; // margin so screen shake never shows an edge
+  const bgCache = [];
+  const blockLayer = document.createElement("canvas");
+  blockLayer.width = W;
+  blockLayer.height = H;
+  const blockCtx = blockLayer.getContext("2d");
+  let blocksDirty = true;
+
+  function paintBackdrop(pal) {
+    const c = document.createElement("canvas");
+    c.width = W + PAD * 2;
+    c.height = H + PAD * 2;
+    const ctx = c.getContext("2d");
+    ctx.translate(PAD, PAD);
+    const grad = ctx.createLinearGradient(0, -20, 0, H + 20);
+    grad.addColorStop(0, rgba(pal.top[0], pal.top[1], pal.top[2]));
+    grad.addColorStop(0.55, rgba(pal.mid[0], pal.mid[1], pal.mid[2]));
+    grad.addColorStop(1, rgba(pal.bot[0], pal.bot[1], pal.bot[2]));
+    ctx.fillStyle = grad;
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+
+    const moonX = W * 0.78;
+    const moonY = 148;
+    const moonGlow = ctx.createRadialGradient(moonX, moonY, 18, moonX, moonY, 170);
+    moonGlow.addColorStop(0, rgba(1.0, 0.35, 0.28, 0.24));
+    moonGlow.addColorStop(0.5, rgba(0.8, 0.18, 0.35, 0.08));
+    moonGlow.addColorStop(1, rgba(0, 0, 0, 0));
+    ctx.fillStyle = moonGlow;
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, 170, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(1.0, 0.45, 0.35, 0.22);
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, 44, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(pal.spire[0], pal.spire[1], pal.spire[2], 0.52);
+    for (let i = 0; i < 14; i++) {
+      const x = i * 96 - 12;
+      const hh = 150 + ((i * 67) % 190);
+      ctx.fillRect(x, H - hh, 68, hh);
+      ctx.beginPath();
+      ctx.moveTo(x + 12, H - hh);
+      ctx.lineTo(x + 34, H - hh - 42);
+      ctx.lineTo(x + 56, H - hh);
+      ctx.closePath();
+      ctx.fill();
+
+      if (i % 2 === 0) {
+        ctx.fillStyle = rgba(1.0, 0.55, 0.25, 0.16);
+        ctx.fillRect(x + 29, H - hh + 28, 10, 22);
+        ctx.fillStyle = rgba(pal.spire[0], pal.spire[1], pal.spire[2], 0.52);
+      }
+    }
+    return c;
+  }
+
+  function drawBg() {
+    const idx = level ? level.palette % PALETTES.length : 0;
+    if (!bgCache[idx]) bgCache[idx] = paintBackdrop(PALETTES[idx]);
+    ctx.drawImage(bgCache[idx], -PAD, -PAD);
+
+    for (const e of embers) {
+      const a = 0.28 + 0.24 * Math.sin(clock * 2.2 + e.ph);
+      ctx.fillStyle = rgba(1.0, 0.45, 0.18, a * 0.35);
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.r * 2.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = rgba(1.0, 0.72, 0.32, a);
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function solidVis(x, y) {
+    if (x < 0 || x >= COLS || y < 0) return true;
+    if (y >= ROWS) return false;
+    const c = grid[y][x];
+    return c === "#" || c === "f";
+  }
+
+  function drawBlock(ctx, px, py, x, y) {
+    const pal = level ? PALETTES[level.palette % PALETTES.length] : PALETTES[0];
+    ctx.fillStyle = rgba(0.16, 0.11, 0.25);
+    ctx.fillRect(px, py, TS, TS);
+
+    ctx.fillStyle = rgba(0.22, 0.15, 0.33, 0.65);
+    ctx.fillRect(px + 1, py + 1, TS - 2, TS - 2);
+
+    ctx.strokeStyle = rgba(0.09, 0.06, 0.15);
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(px, py + 15.5);
+    ctx.lineTo(px + TS, py + 15.5);
+    const vx = y % 2 === 0 ? 8.0 : 24.0;
+    ctx.moveTo(px + vx, py);
+    ctx.lineTo(px + vx, py + 15.5);
+    ctx.moveTo(px + TS - vx, py + 15.5);
+    ctx.lineTo(px + TS - vx, py + TS);
+    ctx.stroke();
+
+    if (!solidVis(x, y - 1)) {
+      ctx.fillStyle = rgba(pal.trim[0], pal.trim[1], pal.trim[2], 0.92);
+      ctx.fillRect(px, py, TS, 4);
+      ctx.fillStyle = rgba(pal.trim[0] * 0.6, pal.trim[1] * 0.6, pal.trim[2] * 0.6, 0.8);
+      ctx.fillRect(px, py + 4, TS, 2);
+    }
+    if (!solidVis(x, y + 1)) {
+      ctx.fillStyle = rgba(0.07, 0.04, 0.12);
+      ctx.fillRect(px, py + TS - 3, TS, 3);
+    }
+  }
+
+  function drawCrumble(px, py, f) {
+    if (f.state === 2) {
+      ctx.save();
+      ctx.strokeStyle = rgba(1.0, 0.68, 0.25, 0.32);
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(px + 2, py + 2, TS - 4, TS - 4);
+      ctx.restore();
+      return;
+    }
+
+    let jx = 0;
+    let jy = 0;
+    let pulse = 0.0;
+    if (f.state === 1) {
+      jx = randRange(-2.0, 2.0);
+      jy = randRange(-1.5, 1.5);
+      pulse = 1.0 - clamp(f.t / CRUMBLE_DELAY, 0, 1);
+    }
+
+    const x = px + jx;
+    const y = py + jy;
+    ctx.fillStyle = rgba(0.24, 0.15, 0.22);
+    ctx.fillRect(x, y, TS, TS);
+
+    ctx.fillStyle = lerpColor([0.95, 0.58, 0.18], [1.0, 0.9, 0.45], pulse);
+    ctx.fillRect(x, y, TS, 4);
+
+    ctx.strokeStyle = lerpColor([1.0, 0.55, 0.18], [1.0, 0.95, 0.65], pulse, 0.9);
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(x + 5, y + 5);
+    ctx.lineTo(x + 14, y + 14);
+    ctx.lineTo(x + 11, y + 24);
+    ctx.moveTo(x + 14, y + 14);
+    ctx.lineTo(x + 25, y + 19);
+    ctx.moveTo(x + 22, y + 6);
+    ctx.lineTo(x + 18, y + 12);
+    ctx.stroke();
+
+    ctx.strokeStyle = rgba(0.08, 0.04, 0.1, 0.8);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, TS - 1, TS - 1);
+  }
+
+  const lavaGradient = ctx.createLinearGradient(0, 0, 0, TS);
+  lavaGradient.addColorStop(0, rgba(1.0, 0.72, 0.2));
+  lavaGradient.addColorStop(0.35, rgba(0.98, 0.32, 0.1));
+  lavaGradient.addColorStop(1, rgba(0.65, 0.08, 0.05));
+
+  function drawLava(px, py, cx) {
+    ctx.fillStyle = rgba(1.0, 0.35, 0.1, 0.18);
+    ctx.fillRect(px, py - 10, TS, 12);
+
+    const wave = Math.sin(clock * 4.5 + cx * 0.9) * 2.0;
+    ctx.translate(0, py);
+    ctx.fillStyle = lavaGradient;
+    ctx.fillRect(px, 4 + wave * 0.4, TS, TS - 4);
+    ctx.translate(0, -py);
+
+    ctx.fillStyle = rgba(1.0, 0.92, 0.45, 0.85);
+    ctx.fillRect(px, py + 3 + wave * 0.5, TS, 3);
+  }
+
+  function drawSpike(px, py, dir) {
+    ctx.fillStyle = rgba(1.0, 0.15, 0.25, 0.18);
+    if (dir === 0) {
+      ctx.fillRect(px + 1, py + 12, TS - 2, 20);
+    } else {
+      ctx.fillRect(px + 1, py, TS - 2, 20);
+    }
+
+    for (let k = 0; k < 2; k++) {
+      const bx = px + k * 16.0;
+      let p0, p1, p2, mid;
+      if (dir === 0) {
+        p0 = [bx + 1, py + 32];
+        p1 = [bx + 15, py + 32];
+        p2 = [bx + 8, py + 10];
+        mid = [bx + 8, py + 32];
+      } else {
+        p0 = [bx + 1, py];
+        p1 = [bx + 15, py];
+        p2 = [bx + 8, py + 22];
+        mid = [bx + 8, py];
+      }
+
+      ctx.fillStyle = rgba(0.96, 0.96, 1.0);
+      ctx.beginPath();
+      ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(mid[0], mid[1]);
+      ctx.lineTo(p2[0], p2[1]);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = rgba(0.66, 0.68, 0.78);
+      ctx.beginPath();
+      ctx.moveTo(mid[0], mid[1]);
+      ctx.lineTo(p1[0], p1[1]);
+      ctx.lineTo(p2[0], p2[1]);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = rgba(1.0, 0.2, 0.3);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(p0[0], p0[1]);
+      ctx.lineTo(p2[0], p2[1]);
+      ctx.lineTo(p1[0], p1[1]);
+      ctx.stroke();
+    }
+  }
+
+  function drawDoor(px, py) {
+    const pulse = 0.5 + 0.5 * Math.sin(clock * 3.5);
+    const glow = ctx.createRadialGradient(px + 16, py + 16, 4, px + 16, py + 16, 34 + pulse * 6);
+    glow.addColorStop(0, rgba(1.0, 0.85, 0.35, 0.42));
+    glow.addColorStop(1, rgba(1.0, 0.6, 0.15, 0));
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(px + 16, py + 16, 36 + pulse * 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(0.32, 0.19, 0.14);
+    ctx.beginPath();
+    ctx.roundRect(px + 2, py - 4, 28, 36, [12, 12, 2, 2]);
+    ctx.fill();
+
+    ctx.fillStyle = lerpColor([1.0, 0.72, 0.22], [1.0, 0.96, 0.7], pulse * 0.65);
+    ctx.beginPath();
+    ctx.roundRect(px + 6, py + 1, 20, 31, [9, 9, 0, 0]);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(1.0, 0.98, 0.86, 0.75 + pulse * 0.25);
+    ctx.beginPath();
+    ctx.ellipse(px + 16, py + 17, 5 + pulse * 1.5, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawSpring(px, py, key) {
+    const k = springAnim.get(key) || 0.0;
+    const hh = 12.0 + 10.0 * (k / 0.32);
+    const top = py + 30.0 - hh;
+
+    ctx.fillStyle = rgba(0.35, 0.38, 0.5);
+    ctx.fillRect(px + 3, py + 28, 26, 4);
+
+    ctx.strokeStyle = rgba(0.85, 0.9, 1.0);
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let i = 0; i < 7; i++) {
+      const yy = py + 28.0 - hh * (i / 6.0);
+      const xx = px + (i % 2 === 0 ? 8.0 : 24.0);
+      if (i === 0) ctx.moveTo(xx, yy);
+      else ctx.lineTo(xx, yy);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = rgba(0.25, 0.92, 1.0);
+    ctx.fillRect(px + 2, top - 5, 28, 5);
+    ctx.fillStyle = rgba(1.0, 1.0, 1.0, 0.65);
+    ctx.fillRect(px + 4, top - 5, 24, 2);
+  }
+
+  function drawSaw(e) {
+    const cx = e.x;
+    const cy = e.y;
+
+    ctx.save();
+    ctx.strokeStyle = rgba(1.0, 0.28, 0.35, 0.42);
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    if (e.axis === "x") {
+      ctx.moveTo(e.min, cy);
+      ctx.lineTo(e.max, cy);
+    } else {
+      ctx.moveTo(cx, e.min);
+      ctx.lineTo(cx, e.max);
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = rgba(1.0, 0.35, 0.4, 0.6);
+    if (e.axis === "x") {
+      ctx.fillRect(e.min - 3, cy - 3, 6, 6);
+      ctx.fillRect(e.max - 3, cy - 3, 6, 6);
+    } else {
+      ctx.fillRect(cx - 3, e.min - 3, 6, 6);
+      ctx.fillRect(cx - 3, e.max - 3, 6, 6);
+    }
+
+    ctx.fillStyle = rgba(1.0, 0.2, 0.28, 0.2);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 22.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const n = 14;
+    ctx.fillStyle = rgba(0.88, 0.9, 0.96);
+    ctx.beginPath();
+    for (let i = 0; i < n * 2; i++) {
+      const a = e.rot + (i * Math.PI) / n;
+      const rr = i % 2 === 0 ? 16.0 : 10.5;
+      const x = cx + Math.cos(a) * rr;
+      const y = cy + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = rgba(1.0, 0.24, 0.34, 0.75);
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = rgba(0.28, 0.08, 0.16);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(1.0, 0.28, 0.34);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawPlatform(e) {
+    ctx.save();
+    ctx.strokeStyle = rgba(0.45, 0.85, 1.0, 0.32);
+    ctx.lineWidth = 2.0;
+    ctx.setLineDash([5, 6]);
+    ctx.beginPath();
+    ctx.moveTo(e.x0 + e.w * 0.5, e.y0 + 9);
+    ctx.lineTo(e.x1 + e.w * 0.5, e.y1 + 9);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = rgba(0.16, 0.18, 0.32);
+    ctx.beginPath();
+    ctx.roundRect(e.x, e.y, e.w, e.h, 5);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(0.35, 0.88, 1.0);
+    ctx.fillRect(e.x + 2, e.y, e.w - 4, 4);
+
+    const pulse = 0.6 + 0.4 * Math.sin(clock * 4.0);
+    ctx.fillStyle = rgba(0.4, 0.92, 1.0, pulse);
+    ctx.fillRect(e.x + e.w * 0.5 - 10, e.y + 8, 20, 4);
+
+    ctx.strokeStyle = rgba(0.65, 0.9, 1.0, 0.45);
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.roundRect(e.x + 0.5, e.y + 0.5, e.w - 1, e.h - 1, 5);
+    ctx.stroke();
+  }
+
+  function paintBlocks() {
+    blockCtx.clearRect(0, 0, W, H);
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if (grid[y][x] === "#") drawBlock(blockCtx, x * TS, y * TS, x, y);
+      }
+    }
+    blocksDirty = false;
+  }
+
+  function drawTiles() {
+    if (blocksDirty) paintBlocks();
+    ctx.drawImage(blockLayer, 0, 0);
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const c = grid[y][x];
+        const px = x * TS;
+        const py = y * TS;
+        if (c === "^") {
+          drawSpike(px, py, 0);
+        } else if (c === "v") {
+          drawSpike(px, py, 1);
+        } else if (c === "~") {
+          drawLava(px, py, x);
+        } else if (c === "E") {
+          drawDoor(px, py);
+        } else if (c === "=") {
+          drawSpring(px, py, cellKey(x, y));
+        }
+      }
+    }
+    for (const f of crumbles.values()) {
+      drawCrumble(f.x * TS, f.y * TS, f);
+    }
+  }
+
+  function drawEnts() {
+    for (const e of ents) {
+      if (e.type === "plat") drawPlatform(e);
+    }
+    for (const e of ents) {
+      if (e.type === "saw") drawSaw(e);
+    }
+  }
+
+  // Hooded Arcane Knight with Idle, Moving, Air animations & customizable Cloak Theme
+  function drawHero(at, sc, fc, phase, moving, airborne, airVy) {
+    const theme = CLOAK_THEMES[cloakIdx] || CLOAK_THEMES[0];
+    ctx.setTransform(sc.x, 0, 0, sc.y, at.x + camOff.x, at.y + camOff.y);
+    const f = fc;
+
+    const idleBob = !moving && !airborne ? Math.sin(clock * 3.4) * 1.1 : 0.0;
+    const runBob = moving && !airborne ? Math.abs(Math.sin(phase)) * 2.3 : 0.0;
+    const lean = moving ? f * 0.14 : (airborne ? f * 0.06 : 0.0);
+
+    if (!airborne) {
+      ctx.fillStyle = rgba(0, 0, 0, 0.28);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 10.5, 2.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.save();
+    ctx.translate(0, -runBob);
+    ctx.rotate(lean);
+
+    const capeWave = moving
+      ? Math.sin(phase * 1.4) * 3.5 - f * 8.0
+      : (airborne ? clamp(airVy * 0.012, -5, 7) - f * 5.0 : Math.sin(clock * 4.2) * 2.2 - f * 2.5);
+    const capeTailY = moving ? -10.0 : (airborne ? -12.0 + clamp(airVy * 0.01, -4, 6) : -7.0 + idleBob);
+    ctx.fillStyle = rgba(theme.cloak[0], theme.cloak[1], theme.cloak[2]);
+    ctx.beginPath();
+    ctx.moveTo(-f * 4.0, -20.0 + idleBob);
+    ctx.quadraticCurveTo(-f * 14.0, -18.0 + capeWave * 0.5, -f * 17.5 + capeWave * 0.4, capeTailY);
+    ctx.lineTo(-f * 8.0, -9.0 + idleBob);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = rgba(theme.trim[0], theme.trim[1], theme.trim[2], 0.85);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-f * 4.0, -20.0 + idleBob);
+    ctx.quadraticCurveTo(-f * 13.0, -18.0 + capeWave * 0.5, -f * 17.5 + capeWave * 0.4, capeTailY);
+    ctx.stroke();
+
+    ctx.fillStyle = rgba(0.14, 0.16, 0.28);
+    if (airborne) {
+      const tuck = airVy < 0 ? 3.5 : 1.0;
+      ctx.fillRect(-7, -6 - tuck, 5.5, 6);
+      ctx.fillRect(2, -5 - tuck, 5.5, 6);
+    } else if (moving) {
+      const stride = Math.sin(phase) * 5.0;
+      const liftA = Math.max(0, Math.cos(phase)) * 3.0;
+      const liftB = Math.max(0, -Math.cos(phase)) * 3.0;
+      ctx.fillRect(-4 + stride, -5 - liftA, 5.5, 5 + liftA * 0.4);
+      ctx.fillRect(-2 - stride, -5 - liftB, 5.5, 5 + liftB * 0.4);
+    } else {
+      ctx.fillRect(-7, -5, 5.5, 5);
+      ctx.fillRect(1.5, -5, 5.5, 5);
+    }
+
+    ctx.fillStyle = rgba(theme.armor[0], theme.armor[1], theme.armor[2]);
+    ctx.beginPath();
+    ctx.roundRect(-8.5, -21 + idleBob, 17, 16, 4);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(theme.visor[0], theme.visor[1], theme.visor[2], 0.9);
+    ctx.fillRect(-2 + f * 1.5, -17 + idleBob, 4, 4);
+    ctx.fillStyle = rgba(theme.trim[0], theme.trim[1], theme.trim[2]);
+    ctx.fillRect(-8.5, -9 + idleBob, 17, 2.5);
+
+    const armSwing = moving ? -Math.sin(phase) * 4.5 : (airborne ? -4.0 : Math.sin(clock * 3.4) * 1.2);
+    ctx.fillStyle = rgba(theme.armor[0] + 0.12, theme.armor[1] + 0.14, theme.armor[2] + 0.18);
+    ctx.beginPath();
+    ctx.roundRect(-2 + f * 3.0 + armSwing * 0.4, -18 + idleBob + Math.abs(armSwing) * 0.2, 5, 8, 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(theme.armor[0] - 0.04, theme.armor[1] - 0.04, theme.armor[2] - 0.06);
+    ctx.beginPath();
+    ctx.roundRect(-9.5, -31 + idleBob, 19, 13, 6);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(theme.armor[0] + 0.14, theme.armor[1] + 0.18, theme.armor[2] + 0.24);
+    ctx.beginPath();
+    ctx.roundRect(-8, -30.5 + idleBob, 16, 4, 3);
+    ctx.fill();
+
+    const plumeSway = moving ? -f * 4.0 : Math.sin(clock * 4.0) * 1.5;
+    ctx.fillStyle = rgba(theme.visor[0], theme.visor[1], theme.visor[2], 0.9);
+    ctx.beginPath();
+    ctx.moveTo(-f * 2, -30 + idleBob);
+    ctx.quadraticCurveTo(-f * 7 + plumeSway, -36 + idleBob, -f * 10 + plumeSway, -32 + idleBob);
+    ctx.quadraticCurveTo(-f * 5, -29 + idleBob, -f * 2, -30 + idleBob);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(0.05, 0.04, 0.1);
+    ctx.beginPath();
+    ctx.roundRect(-6.5 + f * 1.8, -26.5 + idleBob, 13, 6.5, 2.5);
+    ctx.fill();
+
+    const blink = !moving && !airborne && (clock % 3.6) > 3.45;
+    ctx.fillStyle = rgba(theme.visor[0], theme.visor[1], theme.visor[2]);
+    if (blink) {
+      ctx.fillRect(-4.5 + f * 2.2, -23.5 + idleBob, 3.2, 1.0);
+      ctx.fillRect(1.5 + f * 2.2, -23.5 + idleBob, 3.2, 1.0);
+    } else {
+      ctx.beginPath();
+      ctx.arc(-3.0 + f * 2.4, -23.3 + idleBob, 2.0, 0, Math.PI * 2);
+      ctx.arc(3.2 + f * 2.4, -23.3 + idleBob, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+    resetTf();
+  }
+
+  // Top-left telemetry block (FPS + Hand controls) shared by menu & gameplay
+  function drawTopLeftInfo(startY) {
+    const fpsCol = fpsValue >= 50 ? [0.45, 0.96, 0.55] : (fpsValue >= 30 ? [1.0, 0.85, 0.35] : [1.0, 0.4, 0.4]);
+    drawText(`FPS: ${fpsValue}`, 14, startY, 13, fpsCol);
+
+    let gLabel = "HAND: OFF";
+    let gCol = [0.65, 0.65, 0.72];
+    if (gEnabled) {
+      if (gHand) {
+        gLabel = gFallbackMode ? "HAND: MOTION" : "HAND: ON";
+        gCol = [0.35, 0.95, 0.45];
+      } else {
+        gLabel = "HAND: SHOW HAND";
+        gCol = [1.0, 0.58, 0.4];
+      }
+    }
+    drawText(gLabel, 14, startY + 19, 13, gCol);
+
+    const barX = 14.0;
+    const barY = startY + 26.0;
+    const barW = 104.0;
+    ctx.fillStyle = rgba(0, 0, 0, 0.58);
+    ctx.fillRect(barX, barY, barW, 6);
+    ctx.strokeStyle = rgba(1, 1, 1, 0.38);
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(barX + barW * 0.5, barY - 1);
+    ctx.lineTo(barX + barW * 0.5, barY + 7);
+    ctx.stroke();
+
+    if (gEnabled && gHand) {
+      const normOff = clamp((gX - gCenter) / GESTURE_FULL, -1.0, 1.0);
+      const mx = barX + barW * 0.5 + normOff * (barW * 0.5 - 3.0);
+      ctx.fillStyle = rgba(gCol[0], gCol[1], gCol[2]);
+      ctx.fillRect(mx - 2.0, barY - 1.0, 4.0, 8.0);
+    }
+
+    ctx.fillStyle = (gEnabled && gHand && gPalm)
+      ? rgba(0.35, 0.95, 0.45)
+      : rgba(0.38, 0.38, 0.45, 0.65);
+    ctx.beginPath();
+    ctx.arc(barX + barW + 12.0, barY + 3.0, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawHud() {
+    ctx.fillStyle = rgba(0.04, 0.02, 0.08, 0.78);
+    ctx.fillRect(0, 0, W, 34);
+    ctx.fillStyle = rgba(1.0, 0.25, 0.38, 0.35);
+    ctx.fillRect(0, 33, W, 1);
+
+    const queueLabel = isDefaultOrder()
+      ? `LEVEL ${levelIdx + 1}/${LEVEL_COUNT}`
+      : `LEVEL ${levelIdx + 1} (${orderPos + 1}/${levelOrder.length})`;
+    drawText(`${queueLabel}  -  ${level.name}`, 14, 23, 16, [1, 0.84, 0.88]);
+
+    const pipCount = levelOrder.length;
+    const pipStep = pipCount <= 12 ? 15 : 11;
+    const pipW = pipCount <= 12 ? 10 : 8;
+    const pipStartX = 355;
+    for (let i = 0; i < pipCount; i++) {
+      const px = pipStartX + i * pipStep;
+      if (px > 590) break;
+      if (i < orderPos) ctx.fillStyle = rgba(0.35, 0.95, 0.55);
+      else if (i === orderPos) ctx.fillStyle = rgba(1.0, 0.82, 0.3);
+      else ctx.fillStyle = rgba(1, 1, 1, 0.2);
+      ctx.fillRect(px, 13, pipW, 8);
+    }
+
+    const remaining = Math.max(0.0, TIME_LIMIT - limitTime);
+    const timeCol = remaining <= 60.0 ? [1, 0.4, 0.4] : [0.92, 0.92, 1.0];
+    drawText(fmtTime(Math.ceil(remaining)), 0, 23, 16, timeCol, "center", W);
+    drawText(`DEATHS: ${deaths}`, 0, 23, 16, [1, 0.48, 0.54], "right", W - 120.0);
+
+    // Top-left FPS & Hand Control Telemetry
+    drawTopLeftInfo(52);
+
+    // Bigger Top Hint Banner for instructional level callouts
+    if (level.tips && level.tips.length > 0 && state === State.PLAY) {
+      const tipText = level.tips[0];
+      ctx.font = 'bold 22px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      const tw = Math.min(820, Math.max(420, ctx.measureText(tipText).width + 48));
+      const tx = W * 0.5 - tw * 0.5;
+      ctx.fillStyle = rgba(0.08, 0.04, 0.14, 0.82);
+      ctx.beginPath();
+      ctx.roundRect(tx, 48, tw, 44, 10);
+      ctx.fill();
+      ctx.strokeStyle = rgba(1.0, 0.78, 0.28, 0.55);
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      drawText(tipText, 0, 77, 22, [1.0, 0.92, 0.62], "center", W);
+    }
+
+    if (bannerT > 0.0 && state === State.PLAY) {
+      const a = Math.min(clamp(bannerT / 0.6, 0.0, 1.0), clamp((2.4 - bannerT) / 0.3, 0.0, 1.0));
+      ctx.fillStyle = rgba(0.05, 0.02, 0.1, 0.72 * a);
+      ctx.beginPath();
+      ctx.roundRect(W * 0.5 - 310, 118, 620, 132, 14);
+      ctx.fill();
+      ctx.strokeStyle = rgba(1.0, 0.4, 0.5, 0.35 * a);
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      const bannerHeading = isDefaultOrder()
+        ? `LEVEL ${levelIdx + 1} OF ${LEVEL_COUNT}`
+        : `LEVEL ${levelIdx + 1}  (${orderPos + 1} OF ${levelOrder.length})`;
+      drawText(bannerHeading, 0, 148, 22, [1, 0.62, 0.62, a], "center", W);
+      drawText(level.name, 0, 198, 50, [1, 1, 1, a], "center", W);
+      drawText(level.sub, 0, 232, 21, [0.92, 0.82, 1, a], "center", W);
+    }
+
+    if (state === State.DEAD) {
+      const a2 = clamp(stateT * 6.0, 0.0, 1.0);
+      drawText(taunt, 0, H / 2.0 - 40.0, 40, [1, 0.85, 0.85, a2], "center", W);
+    }
+  }
+
+  function drawGame() {
+    drawTiles();
+    drawEnts();
+    if (state === State.PLAY) {
+      drawHero(
+        pos,
+        { x: squash.x * PLAYER_SCALE, y: squash.y * PLAYER_SCALE },
+        face,
+        animT * 18.0,
+        onGround && Math.abs(vel.x) > 30.0,
+        !onGround,
+        vel.y
+      );
+    }
+    resetTf();
+    for (const pt of parts) {
+      const baseA = pt.c[3] !== undefined ? pt.c[3] : 1.0;
+      const a = baseA * clamp(pt.l / pt.m, 0.0, 1.0);
+      ctx.fillStyle = rgba(pt.c[0], pt.c[1], pt.c[2], a);
+      ctx.fillRect(pt.x - pt.s / 2.0, pt.y - pt.s / 2.0, pt.s, pt.s);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    drawHud();
+  }
+
+  function drawTitle() {
+    // Glowing obsidian showcase pedestal under hero in center of main menu
+    const pedX = W / 2.0;
+    const pedY = 536.0;
+    const glow = ctx.createRadialGradient(pedX, pedY - 35, 10, pedX, pedY - 35, 150);
+    glow.addColorStop(0, rgba(0.45, 0.85, 1.0, 0.18));
+    glow.addColorStop(1, rgba(0, 0, 0, 0));
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(pedX, pedY - 35, 150, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(0.14, 0.08, 0.24, 0.9);
+    ctx.beginPath();
+    ctx.roundRect(pedX - 96, pedY, 192, 22, 8);
+    ctx.fill();
+    ctx.fillStyle = rgba(0.88, 0.28, 0.65, 0.9);
+    ctx.fillRect(pedX - 94, pedY, 188, 4);
+
+    drawHero(
+      { x: pedX, y: pedY },
+      { x: 3.4, y: 3.4 },
+      1,
+      clock * 8.0,
+      false,
+      false,
+      0
+    );
+
+    resetTf();
+    drawTopLeftInfo(22);
+  }
+
+  function drawEnd() {
+    drawText("VICTORY!", 0, 210, 98, [1.0, 0.85, 0.3], "center", W);
+    const sub = isDefaultOrder()
+      ? "All 20 trials conquered!"
+      : `Completed custom order: ${levelOrder.map((i) => i + 1).join(" → ")}`;
+    drawText(sub, 0, 270, 24, [0.92, 0.84, 1.0], "center", W);
+    drawText(`Deaths: ${deaths}     Time: ${fmtTime(totalTime)}`, 0, 380, 36, [1, 1, 1], "center", W);
+    if (clock % 1.2 < 0.85) {
+      drawText("Press SPACE to play again (or ESC for Main Menu)", 0, 520, 26, [1, 1, 1], "center", W);
+    }
+    drawTopLeftInfo(22);
+  }
+
+  function render() {
+    camOff = { x: 0, y: 0 };
+    if (shake > 0.0) {
+      camOff = { x: randRange(-1.0, 1.0) * shake, y: randRange(-1.0, 1.0) * shake };
+    }
+    resetTf();
+    drawBg();
+    if (state === State.TITLE) {
+      drawTitle();
+    } else if (state === State.END) {
+      drawEnd();
+    } else {
+      drawGame();
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (flash > 0.0) {
+      ctx.fillStyle = rgba(1, 0.9, 0.9, flash);
+      ctx.fillRect(0, 0, W, H);
+    }
+    let fa = 0.0;
+    if (state === State.WON) {
+      fa = clamp(stateT / 0.8, 0.0, 1.0);
+    } else if (fadeIn > 0.0) {
+      fa = fadeIn;
+    }
+    if (fa > 0.0) {
+      ctx.fillStyle = rgba(0, 0, 0, fa);
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Main loop
+  // --------------------------------------------------------------------------
+  let lastTs = performance.now();
+
+  function tick(ts) {
+    const rawDt = (ts - lastTs) / 1000.0;
+    lastTs = ts;
+    const dt = Math.min(Math.max(rawDt, 0), 1.0 / 30.0);
+
+    // Rolling FPS calculation
+    fpsFrames += 1;
+    fpsTimer += rawDt;
+    if (fpsTimer >= 0.4) {
+      fpsValue = Math.round(fpsFrames / fpsTimer);
+      fpsFrames = 0;
+      fpsTimer = 0.0;
+    }
+
+    pollGesture(dt);
+    clock += dt;
+
+    if (!isPaused) {
+      updateEmbers(dt);
+      updateParticles(dt);
+      shake = Math.max(0.0, shake - dt * 30.0);
+      flash = Math.max(0.0, flash - dt * 1.5);
+      bannerT = Math.max(0.0, bannerT - dt);
+      fadeIn = Math.max(0.0, fadeIn - dt * 2.5);
+
+      for (const [k, v] of springAnim.entries()) {
+        const nv = Math.max(0.0, v - dt);
+        if (nv === 0.0) springAnim.delete(k);
+        else springAnim.set(k, nv);
+      }
+
+      if (!isAnyModalOpen()) {
+        if (state === State.PLAY || state === State.DEAD || state === State.WON) {
+          limitTime += dt;
+          if (Math.abs(limitTime - savedLimitTime) >= 1.0) saveSessionTime();
+          if (limitTime >= TIME_LIMIT) {
+            lockGame();
+          }
+        }
+        if (!isLocked) {
+          if (state === State.PLAY) {
+            levelTime += dt;
+            totalTime += dt;
+            updateMovingEntities(dt);
+            updatePlayer(dt);
+            updateCrumbleBlocks(dt, true);
+            if (state === State.PLAY) {
+              checkHazards();
+            }
+          } else if (state === State.DEAD) {
+            stateT += dt;
+            updateMovingEntities(dt);
+            updateCrumbleBlocks(dt, false);
+            if (stateT > 0.85) {
+              loadLevel(levelIdx, true);
+              beginPlay();
+            }
+          } else if (state === State.WON) {
+            stateT += dt;
+            if (stateT >= 0.9) {
+              nextLevel();
+            }
+          }
+        }
+      }
+    }
+
+    if (state === State.TITLE) {
+      menuTimeSummary.textContent = fmtTime(Math.ceil(Math.max(0.0, TIME_LIMIT - limitTime)));
+    }
+
+    render();
+    requestAnimationFrame(tick);
+  }
+
+  // Don't lose the last second of play time on tab close / reload
+  window.addEventListener("pagehide", saveSessionTime);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) saveSessionTime();
+  });
+
+  // Init
+  for (let i = 0; i < 55; i++) {
+    embers.push({
+      x: randRange(0.0, W),
+      y: randRange(0.0, H),
+      s: randRange(14.0, 44.0),
+      r: randRange(1.2, 2.8),
+      ph: Math.random() * Math.PI * 2,
+    });
+  }
+  loadLevel(levelOrder[0]);
+  state = State.TITLE;
+  syncMenuChrome();
+  if (isLocked) {
+    lockGame();
+  }
+  requestAnimationFrame(tick);
+})();

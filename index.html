@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Devilish</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 35%, #230c2e 0%, #0d0717 70%, #07030d 100%);
+      color: #f4e8ff;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+    }
+    #stage {
+      position: relative;
+      width: min(100vw, calc(100vh * 1280 / 704));
+      aspect-ratio: 1280 / 704;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.85), 0 0 40px rgba(230, 46, 61, 0.14), 0 0 0 1px rgba(255, 130, 160, 0.18);
+      border-radius: 8px;
+      overflow: hidden;
+      background: #0d0717;
+    }
+    canvas#game {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Main Menu Overlay */
+    #main-menu {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 28px 24px 22px;
+      pointer-events: none;
+      z-index: 4;
+    }
+    #main-menu.active {
+      display: flex;
+    }
+    .menu-top {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      pointer-events: auto;
+    }
+    .menu-logo {
+      text-align: center;
+    }
+    .menu-logo h1 {
+      font-size: clamp(44px, 6.2vw, 76px);
+      font-weight: 900;
+      letter-spacing: 5px;
+      color: #ff3b48;
+      text-shadow: 0 4px 24px rgba(255, 45, 70, 0.45), 0 3px 0 #450610;
+      line-height: 1;
+    }
+    .menu-logo p {
+      margin-top: 6px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #e9d7ff;
+      letter-spacing: 1px;
+    }
+    #play-btn {
+      padding: 13px 54px;
+      font-size: 21px;
+      font-weight: 900;
+      letter-spacing: 2px;
+      border-radius: 999px;
+      border: 2px solid #ff8c96;
+      background: linear-gradient(180deg, #ff4757 0%, #c81d2f 100%);
+      color: #ffffff;
+      cursor: pointer;
+      box-shadow: 0 10px 28px rgba(255, 50, 75, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      transition: transform 0.12s, box-shadow 0.12s, filter 0.12s;
+    }
+    #play-btn:hover {
+      transform: translateY(-2px) scale(1.03);
+      filter: brightness(1.08);
+      box-shadow: 0 14px 34px rgba(255, 60, 85, 0.55);
+    }
+    .menu-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .menu-sec-btn {
+      padding: 8px 16px;
+      font-size: 13px;
+      font-weight: 700;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(24, 12, 44, 0.82);
+      color: #ede2ff;
+      cursor: pointer;
+      backdrop-filter: blur(4px);
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .menu-sec-btn:hover {
+      background: rgba(54, 28, 92, 0.92);
+      border-color: #6ce5ff;
+    }
+    .menu-bottom-card {
+      pointer-events: auto;
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      padding: 9px 18px;
+      border-radius: 10px;
+      background: rgba(15, 7, 28, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 13px;
+      color: #d9c8f4;
+      backdrop-filter: blur(4px);
+    }
+    .menu-stat strong {
+      color: #6ce5ff;
+    }
+
+    /* Top-right Gameplay Pause & Webcam Panel */
+    #pause-btn {
+      position: absolute;
+      top: 4px;
+      right: 10px;
+      padding: 4px 12px;
+      font-size: 12px;
+      font-weight: 800;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 190, 90, 0.55);
+      background: rgba(48, 18, 28, 0.92);
+      color: #ffd97d;
+      cursor: pointer;
+      z-index: 6;
+      display: none;
+    }
+    #pause-btn.visible {
+      display: block;
+    }
+    #pause-btn:hover {
+      background: rgba(190, 45, 55, 0.95);
+      color: #ffffff;
+    }
+
+    #cam-panel {
+      position: absolute;
+      top: 40px;
+      right: 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+      z-index: 5;
+      pointer-events: auto;
+    }
+    #cam-btn {
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 700;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(20, 10, 36, 0.85);
+      color: #e8dcff;
+      cursor: pointer;
+    }
+    #cam-btn:hover {
+      background: rgba(45, 22, 76, 0.95);
+    }
+    #cam-preview {
+      display: none;
+      width: 176px;
+      height: 132px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      background: #090411;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+      cursor: pointer;
+    }
+    #cam-preview.active {
+      display: block;
+    }
+    #cam-video {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      width: 2px;
+      height: 2px;
+      opacity: 0.001;
+      pointer-events: none;
+    }
+
+    /* Modals */
+    .overlay-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(10, 4, 20, 0.90);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 10;
+    }
+    .overlay-backdrop.active {
+      display: flex;
+    }
+    .modal-box {
+      background: #1b102d;
+      border: 1px solid rgba(255, 110, 130, 0.4);
+      border-radius: 12px;
+      padding: 24px 28px;
+      width: min(92%, 380px);
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.75);
+    }
+    .modal-box h2 {
+      color: #ff5866;
+      font-size: 22px;
+      margin-bottom: 8px;
+    }
+    .modal-box p {
+      color: #d8c8f0;
+      font-size: 14px;
+      margin-bottom: 16px;
+    }
+    .modal-box input {
+      width: 100%;
+      padding: 10px 12px;
+      font-size: 18px;
+      text-align: center;
+      letter-spacing: 4px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: #0d0717;
+      color: #ffffff;
+      outline: none;
+      margin-bottom: 12px;
+    }
+    .modal-box input:focus {
+      border-color: #ff4d5a;
+    }
+    .modal-btn-row {
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+    }
+    .modal-btn {
+      flex: 1;
+      padding: 10px 14px;
+      font-size: 14px;
+      font-weight: 700;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 6px;
+      background: #2c1a4b;
+      color: #f4e8ff;
+      cursor: pointer;
+    }
+    .modal-btn:hover {
+      background: #3e2668;
+    }
+    .modal-btn.primary {
+      background: #e62e3d;
+      border-color: #ff5866;
+      color: #ffffff;
+    }
+    .modal-btn.primary:hover {
+      background: #ff4252;
+    }
+    .err-msg {
+      color: #ff808b;
+      font-size: 13px;
+      min-height: 18px;
+      margin-top: 10px;
+    }
+
+    /* Level Order Modal */
+    .order-box {
+      background: #180e29;
+      border: 1px solid rgba(120, 210, 255, 0.35);
+      border-radius: 12px;
+      padding: 20px 24px;
+      width: min(94%, 690px);
+      max-height: 92%;
+      overflow-y: auto;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8);
+    }
+    .order-box h2 {
+      color: #ffd35c;
+      font-size: 20px;
+      margin-bottom: 4px;
+    }
+    .order-box .order-sub {
+      color: #cbbbe8;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+    .order-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 7px;
+      margin-bottom: 14px;
+    }
+    .lvl-pick-btn {
+      padding: 7px 6px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: #25163f;
+      color: #f3ebff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .lvl-pick-btn:hover {
+      background: #36215c;
+      border-color: #ffd35c;
+    }
+    .lvl-pick-btn .num {
+      color: #6ce5ff;
+      font-weight: 800;
+      margin-right: 4px;
+    }
+    .lvl-pick-btn .nm {
+      display: block;
+      font-size: 10px;
+      color: #bba9dc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .order-controls {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    #order-input {
+      flex: 1;
+      min-width: 180px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: #0d0717;
+      color: #ffffff;
+      font-size: 14px;
+      outline: none;
+    }
+    #order-input:focus {
+      border-color: #6ce5ff;
+    }
+    .order-btn {
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: #2c1a4b;
+      color: #f4e8ff;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .order-btn:hover {
+      background: #3e2668;
+    }
+    .order-btn.primary {
+      background: #e62e3d;
+      border-color: #ff5866;
+      color: #ffffff;
+    }
+    .order-btn.primary:hover {
+      background: #ff4252;
+    }
+    #order-preview {
+      font-size: 12px;
+      color: #9de8ff;
+      min-height: 18px;
+      margin-bottom: 8px;
+      word-break: break-word;
+    }
+
+    /* Settings & Controls Modals */
+    .wide-modal {
+      background: #180e29;
+      border: 1px solid rgba(120, 210, 255, 0.35);
+      border-radius: 12px;
+      padding: 24px 28px;
+      width: min(92%, 480px);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8);
+    }
+    .wide-modal h2 {
+      color: #ffd35c;
+      font-size: 22px;
+      margin-bottom: 14px;
+      text-align: center;
+    }
+    .setting-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      gap: 12px;
+    }
+    .setting-row:last-of-type {
+      border-bottom: none;
+    }
+    .setting-label {
+      font-size: 14px;
+      font-weight: 600;
+      color: #efe6ff;
+    }
+    .setting-sub {
+      font-size: 12px;
+      color: #a997c9;
+      margin-top: 2px;
+    }
+    .controls-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .ctrl-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.05);
+      font-size: 14px;
+    }
+    .ctrl-key {
+      padding: 4px 10px;
+      border-radius: 5px;
+      background: #2c1a4b;
+      border: 1px solid rgba(108, 229, 255, 0.4);
+      color: #6ce5ff;
+      font-weight: 800;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="game" width="1280" height="704"></canvas>
+
+    <!-- Main Menu Overlay -->
+    <div id="main-menu" class="active">
+      <div class="menu-top">
+        <div class="menu-logo">
+          <h1>DEVILISH</h1>
+          <p>20 Trials of Flame &amp; Steel</p>
+        </div>
+        <button id="play-btn" type="button">PLAY</button>
+        <div class="menu-actions">
+          <button id="settings-open-btn" class="menu-sec-btn" type="button">Settings</button>
+          <button id="controls-open-btn" class="menu-sec-btn" type="button">Controls</button>
+          <button id="menu-cam-btn" class="menu-sec-btn" type="button">Hand Cam</button>
+        </div>
+      </div>
+      <div class="menu-bottom-card">
+        <div class="menu-stat">Level Order: <strong id="menu-order-summary">1 - 20</strong></div>
+        <div class="menu-stat">Cloak: <strong id="menu-cloak-summary">Crimson</strong></div>
+        <div class="menu-stat">Clears: <strong id="menu-clears-summary">0</strong></div>
+        <div class="menu-stat">Session Left: <strong id="menu-time-summary">10:00</strong></div>
+      </div>
+    </div>
+
+    <!-- Emergency Pause Button (Top Right) -->
+    <button id="pause-btn" type="button">PAUSE (P)</button>
+
+    <!-- Webcam Panel (Top Right) -->
+    <div id="cam-panel">
+      <button id="cam-btn" type="button">Enable Hand Cam (G)</button>
+      <canvas id="cam-preview" width="176" height="132" title="Click to recenter hand position"></canvas>
+    </div>
+    <video id="cam-video" playsinline muted autoplay></video>
+
+    <!-- Play Passcode Gate (0000) -->
+    <div id="play-pass-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="play-pass-title">
+      <div class="modal-box">
+        <h2 id="play-pass-title">ENTER PLAY PASSCODE</h2>
+        <p>Enter passcode to configure level order and start playing.</p>
+        <input id="play-pass-input" type="password" inputmode="numeric" maxlength="12" placeholder="Passcode" autocomplete="off" />
+        <div class="modal-btn-row">
+          <button id="play-pass-cancel" class="modal-btn" type="button">Cancel</button>
+          <button id="play-pass-submit" class="modal-btn primary" type="button">Continue</button>
+        </div>
+        <div id="play-pass-error" class="err-msg"></div>
+      </div>
+    </div>
+
+    <!-- Level Reorder Modal -->
+    <div id="order-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="order-title">
+      <div class="order-box">
+        <h2 id="order-title">Select Level Order</h2>
+        <p class="order-sub">Your previous order is saved automatically. Edit it or click Start Playing to continue with this order.</p>
+        <div id="order-grid" class="order-grid"></div>
+        <div id="order-preview"></div>
+        <div class="order-controls">
+          <input id="order-input" type="text" placeholder="e.g. 1, 3, 4" autocomplete="off" />
+          <button id="order-clear-btn" class="order-btn" type="button">Clear</button>
+          <button id="order-reset-btn" class="order-btn" type="button">All (1-20)</button>
+          <button id="order-close-btn" class="order-btn" type="button">Cancel</button>
+          <button id="order-play-btn" class="order-btn primary" type="button">Start Playing</button>
+        </div>
+        <div id="order-error" class="err-msg"></div>
+      </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="wide-modal">
+        <h2 id="settings-title">Settings</h2>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Saved Level Order</div>
+            <div class="setting-sub" id="settings-order-sub">1 - 20</div>
+          </div>
+          <button id="settings-edit-order" class="order-btn" type="button">Edit Order</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Hero Cloak Theme</div>
+            <div class="setting-sub" id="settings-cloak-sub">Crimson</div>
+          </div>
+          <button id="settings-cloak-btn" class="order-btn" type="button">Change Theme</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Sound Effects</div>
+            <div class="setting-sub" id="settings-sound-sub">Enabled</div>
+          </div>
+          <button id="settings-sound-btn" class="order-btn" type="button">Mute / Unmute</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Career Stats</div>
+            <div class="setting-sub">Reset saved clear counter</div>
+          </div>
+          <button id="settings-reset-stats" class="order-btn" type="button">Reset</button>
+        </div>
+        <div class="modal-btn-row" style="margin-top: 18px;">
+          <button id="settings-close-btn" class="modal-btn primary" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Controls Modal -->
+    <div id="controls-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="controls-title">
+      <div class="wide-modal">
+        <h2 id="controls-title">Controls</h2>
+        <div class="controls-list">
+          <div class="ctrl-item"><span>Move Left / Right</span><span class="ctrl-key">A / D or Arrows</span></div>
+          <div class="ctrl-item"><span>Full-Height Jump</span><span class="ctrl-key">SPACE / W / Up</span></div>
+          <div class="ctrl-item"><span>Emergency Pause (Freezes Timer)</span><span class="ctrl-key">P or Pause Button</span></div>
+          <div class="ctrl-item"><span>Restart Current Level</span><span class="ctrl-key">R</span></div>
+          <div class="ctrl-item"><span>Skip to Next in Order</span><span class="ctrl-key">N</span></div>
+          <div class="ctrl-item"><span>Toggle Webcam Hand Controls</span><span class="ctrl-key">G</span></div>
+          <div class="ctrl-item"><span>Recenter Hand Position</span><span class="ctrl-key">C or Click Cam</span></div>
+        </div>
+        <div class="modal-btn-row">
+          <button id="controls-close-btn" class="modal-btn primary" type="button">Got It</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Emergency Pause Overlay -->
+    <div id="pause-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+      <div class="modal-box">
+        <h2 id="pause-title" style="color: #ffd35c;">GAME PAUSED</h2>
+        <p>Gameplay and the 10-minute session timer are paused.</p>
+        <div class="modal-btn-row" style="flex-direction: column;">
+          <button id="pause-resume-btn" class="modal-btn primary" type="button">Resume</button>
+          <button id="pause-restart-btn" class="modal-btn" type="button">Restart Level</button>
+          <button id="pause-menu-btn" class="modal-btn" type="button">Main Menu</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 10-Minute Time Limit Lock Overlay (Passcode 1000) -->
+    <div id="lock-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+      <div class="modal-box">
+        <h2 id="lock-title">TIME LIMIT REACHED</h2>
+        <p>10 minutes of play elapsed. Enter passcode to unlock.</p>
+        <input id="passcode-input" type="password" inputmode="numeric" maxlength="12" placeholder="Passcode" autocomplete="off" />
+        <button id="unlock-btn" class="modal-btn primary" style="width: 100%;" type="button">Unlock</button>
+        <div id="lock-error" class="err-msg"></div>
+      </div>
+    </div>
+  </div>
+  <script src="game.js"></script>
+</body>
+</html>
