@@ -4,7 +4,7 @@
   // DEVILISH - 20 Trials of Flame & Steel
   // HTML5 Canvas + Web Audio API platformer with visible hazards, persistent level order, & Hand Cam.
 
-  const State = { TITLE: 0, PLAY: 1, DEAD: 2, WON: 3, END: 4, BOSS: 5, SCENE: 6 };
+  const State = { TITLE: 0, PLAY: 1, DEAD: 2, WON: 3, END: 4, BOSS: 5, SCENE: 6, EDITOR: 7 };
 
   const TS = 32;
   const COLS = 40;
@@ -13,7 +13,7 @@
   const H = 704.0;
   const LEVEL_COUNT = 20;
   const TIME_LIMIT = 600.0; // 10 minutes
-  const LOCK_PASSCODE = "1000";
+  const LOCK_PASSCODE = "0000";
   const PLAY_PASSCODE = "0000";
 
   const STORAGE_TIME_KEY = "devilish_session_time";
@@ -55,6 +55,7 @@
   ];
 
   const canvas = document.getElementById("game");
+  const stage = document.getElementById("stage");
   const ctx = canvas.getContext("2d");
 
   const mainMenu = document.getElementById("main-menu");
@@ -193,6 +194,7 @@
   let jumpMul = 1;
 
   let isPaused = false;
+  let lockShown = false;
   let playPassOpen = false;
   let orderModalOpen = false;
   let orderContext = "play"; // "play" | "settings"
@@ -402,6 +404,7 @@
   // 20 Progressive Levels (Level 1 = Tutorial -> Level 20 = Hardest)
   // --------------------------------------------------------------------------
   function makeLevel(i) {
+    if (i === -1) return buildCustomLevel(customLevels[edIndex]);
     const builders = [
       lvl1, lvl2, lvl3, lvl4, lvl5,
       lvl6, lvl7, lvl8, lvl9, lvl10,
@@ -860,7 +863,7 @@
   // UI & Overlay Helpers
   // --------------------------------------------------------------------------
   function isAnyModalOpen() {
-    return isLocked || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || controlsModalOpen || tuningOverlay !== null;
+    return lockShown || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || controlsModalOpen || tuningOverlay !== null;
   }
 
   function isDefaultOrder() {
@@ -960,7 +963,8 @@
   }
 
   function nextLevel() {
-    if (levelIdx === 9) startBoss(1);
+    if (levelIdx === -1) openEditor();
+    else if (levelIdx === 9) startBoss(1);
     else if (levelIdx === LEVEL_COUNT - 1) startBoss(2);
     else advanceOrder();
   }
@@ -984,7 +988,10 @@
   // Play Flow: Play -> Passcode (0000) -> Level Order (saved) -> Start
   // --------------------------------------------------------------------------
   function openPlayPassGate() {
-    if (isLocked) return;
+    if (isLocked) {
+      showLock();
+      return;
+    }
     playPassOpen = true;
     keys.clear();
     playPassError.textContent = "";
@@ -1065,7 +1072,7 @@
   }
 
   function openOrderModal(context = "play") {
-    if (isLocked) return;
+    if (isLocked && context === "play") return;
     orderContext = context;
     orderModalOpen = true;
     keys.clear();
@@ -1317,6 +1324,13 @@
     closeTuning();
     localStorage.setItem(STORAGE_TIME_KEY, String(limitTime));
     localStorage.setItem(STORAGE_LOCK_KEY, "1");
+    showLock();
+  }
+
+  // The lock screen can be left for the main menu; playing stays locked
+  function showLock() {
+    lockShown = true;
+    keys.clear();
     lockError.textContent = "";
     passcodeInput.value = "";
     lockOverlay.classList.add("active");
@@ -1324,9 +1338,21 @@
     setTimeout(() => passcodeInput.focus(), 0);
   }
 
+  document.getElementById("lock-menu-btn").addEventListener("click", () => {
+    lockShown = false;
+    lockOverlay.classList.remove("active");
+    if (state !== State.EDITOR) {
+      state = State.TITLE;
+      boss = null;
+      scene = null;
+    }
+    syncMenuChrome();
+  });
+
   function tryUnlock() {
     if (passcodeInput.value.trim() === LOCK_PASSCODE) {
       isLocked = false;
+      lockShown = false;
       limitTime = 0.0;
       localStorage.setItem(STORAGE_TIME_KEY, "0");
       localStorage.setItem(STORAGE_LOCK_KEY, "0");
@@ -2305,6 +2331,302 @@
   });
 
   // --------------------------------------------------------------------------
+  // Level Editor (levels are saved in this browser)
+  // --------------------------------------------------------------------------
+  const STORAGE_CUSTOM_KEY = "devilish_custom_levels";
+  const editorBar = document.getElementById("editor-bar");
+  const edSelect = document.getElementById("ed-select");
+  const edName = document.getElementById("ed-name");
+  const edMessage = document.getElementById("ed-message");
+  const edLabel = document.getElementById("ed-label");
+  const edStatus = document.getElementById("ed-status");
+  const edTools = document.getElementById("ed-tools");
+  const TOOLS = [
+    ["#", "Block"], ["^", "Spikes"], ["v", "Top spikes"], ["~", "Lava"], ["f", "Crumble"], ["=", "Spring"],
+    ["sawx", "Saw ↔"], ["sawy", "Saw ↕"], ["platx", "Platform ↔"], ["platy", "Lift ↕"],
+    ["text", "Text"], ["start", "Start"], ["E", "Exit"], [".", "Erase"],
+  ];
+  let customLevels = [];
+  let edIndex = 0;
+  let edTool = "#";
+  let edHover = null;
+  let edPainting = false;
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_CUSTOM_KEY) || "[]");
+    if (Array.isArray(saved)) customLevels = saved.filter((l) => l && Array.isArray(l.rows) && l.rows.length === ROWS);
+  } catch (_) {}
+
+  function newCustomLevel() {
+    const rows = [];
+    for (let y = 0; y < ROWS; y++) rows.push((y >= 20 ? "#" : ".").repeat(COLS));
+    rows[19] = ".".repeat(36) + "E" + ".".repeat(3);
+    return {
+      name: `My Level ${customLevels.length + 1}`,
+      message: "",
+      rows,
+      start: { x: 2, y: 19 },
+      items: [],
+    };
+  }
+
+  function saveCustomLevels() {
+    try {
+      localStorage.setItem(STORAGE_CUSTOM_KEY, JSON.stringify(customLevels));
+      edStatus.textContent = "Saved";
+    } catch (_) {
+      edStatus.textContent = "Could not save in this browser";
+    }
+  }
+
+  function buildCustomLevel(def) {
+    const entities = [];
+    const texts = [];
+    for (const it of def.items) {
+      if (it.type === "sawx") entities.push(hSaw(Math.max(1, it.x - 3), Math.min(COLS - 2, it.x + 3), it.y, 90, 0.5));
+      else if (it.type === "sawy") entities.push(vSaw(it.x, Math.max(1, it.y - 3), Math.min(ROWS - 3, it.y + 3), 85, 0.5));
+      else if (it.type === "platx") entities.push(mPlat(it.x, it.y, Math.min(COLS - 4, it.x + 6), it.y, 3, 80));
+      else if (it.type === "platy") entities.push(mPlat(it.x, it.y, it.x, Math.max(2, it.y - 6), 3, 80));
+      else if (it.type === "text") texts.push(it);
+    }
+    return {
+      name: def.name || "Untitled",
+      sub: def.message || "",
+      palette: 0,
+      grid: def.rows.map((r) => r.split("")),
+      start: { ...def.start },
+      entities,
+      texts,
+      tips: def.message ? [def.message] : [],
+    };
+  }
+
+  function drawLevelTexts() {
+    if (!level.texts) return;
+    for (const t of level.texts) {
+      drawText(t.text, t.x * TS + TS / 2, t.y * TS + 23, 20, [1, 0.94, 0.75], "center");
+    }
+  }
+
+  function showEditorLevel() {
+    const def = customLevels[edIndex];
+    levelIdx = -1;
+    loadLevel(-1, true);
+    parts = [];
+    pos = { x: def.start.x * TS + TS / 2, y: (def.start.y + 1) * TS };
+  }
+
+  function refreshEditorFields() {
+    edSelect.textContent = "";
+    customLevels.forEach((l, i) => {
+      const o = document.createElement("option");
+      o.value = i;
+      o.textContent = `${i + 1}. ${l.name || "Untitled"}`;
+      edSelect.appendChild(o);
+    });
+    edSelect.value = edIndex;
+    edName.value = customLevels[edIndex].name;
+    edMessage.value = customLevels[edIndex].message;
+  }
+
+  function openEditor() {
+    if (!customLevels.length) customLevels.push(newCustomLevel());
+    edIndex = clamp(edIndex, 0, customLevels.length - 1);
+    state = State.EDITOR;
+    shake = 0;
+    flash = 0;
+    fadeIn = 0;
+    keys.clear();
+    editorBar.classList.add("active");
+    stage.classList.add("editing");
+    showEditorLevel();
+    refreshEditorFields();
+    syncMenuChrome();
+  }
+
+  function leaveEditorScreen() {
+    edPainting = false;
+    edHover = null;
+    editorBar.classList.remove("active");
+    stage.classList.remove("editing");
+  }
+
+  function closeEditor() {
+    leaveEditorScreen();
+    state = State.TITLE;
+    syncMenuChrome();
+  }
+
+  function editorCell(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: Math.floor(((e.clientX - r.left) / r.width) * COLS),
+      y: Math.floor(((e.clientY - r.top) / r.height) * ROWS),
+    };
+  }
+
+  function setTile(def, x, y, ch) {
+    def.rows[y] = def.rows[y].slice(0, x) + ch + def.rows[y].slice(x + 1);
+  }
+
+  function paintAt(cell) {
+    const { x, y } = cell;
+    // the outer wall and ceiling are fixed
+    if (x < 1 || x > COLS - 2 || y < 1 || y > ROWS - 1) return;
+    const def = customLevels[edIndex];
+    const removeItems = () => {
+      def.items = def.items.filter((it) => it.x !== x || it.y !== y);
+    };
+
+    if (edTool === ".") {
+      setTile(def, x, y, ".");
+      removeItems();
+    } else if (edTool === "start") {
+      setTile(def, x, y, ".");
+      def.start = { x, y };
+    } else if (edTool === "text") {
+      const text = edLabel.value.trim();
+      if (!text) {
+        edStatus.textContent = "Type your words in the Text box first";
+        return;
+      }
+      removeItems();
+      def.items.push({ type: "text", x, y, text });
+    } else if (edTool.length > 1) {
+      setTile(def, x, y, ".");
+      removeItems();
+      def.items.push({ type: edTool, x, y });
+    } else {
+      if (edTool === "E") def.rows = def.rows.map((r) => r.replace(/E/g, "."));
+      removeItems();
+      setTile(def, x, y, edTool);
+    }
+    saveCustomLevels();
+    showEditorLevel();
+  }
+
+  function playCustomLevel() {
+    const def = customLevels[edIndex];
+    if (!def.rows.some((r) => r.includes("E"))) {
+      edStatus.textContent = "Place an Exit first";
+      return;
+    }
+    if (isLocked) {
+      showLock();
+      return;
+    }
+    ensureAudio();
+    leaveEditorScreen();
+    deaths = 0;
+    totalTime = 0;
+    loadLevel(-1);
+    beginPlay();
+    document.activeElement.blur();
+  }
+
+  function drawEditor() {
+    drawTiles();
+    drawEnts();
+    drawLevelTexts();
+    const def = customLevels[edIndex];
+    drawHero(pos, { x: PLAYER_SCALE, y: PLAYER_SCALE }, 1, 0, false, false, 0);
+    resetTf();
+    drawText("START", def.start.x * TS + TS / 2, def.start.y * TS - 14, 12, [0.45, 0.96, 0.55], "center");
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = TS; x < W; x += TS) {
+      ctx.moveTo(x + 0.5, 0);
+      ctx.lineTo(x + 0.5, H);
+    }
+    for (let y = TS; y < H; y += TS) {
+      ctx.moveTo(0, y + 0.5);
+      ctx.lineTo(W, y + 0.5);
+    }
+    ctx.stroke();
+    if (edHover) {
+      ctx.strokeStyle = "#ffd35c";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(edHover.x * TS + 1, edHover.y * TS + 1, TS - 2, TS - 2);
+    }
+  }
+
+  for (const [id, label] of TOOLS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.className = id === edTool ? "ed-btn selected" : "ed-btn";
+    b.addEventListener("click", () => {
+      edTool = id;
+      for (const other of edTools.children) other.classList.toggle("selected", other === b);
+      if (id === "text") edLabel.focus();
+      else b.blur();
+    });
+    edTools.appendChild(b);
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (state !== State.EDITOR || isAnyModalOpen()) return;
+    e.preventDefault();
+    // dragging paints tiles; saws, platforms and text are placed one click at a time
+    edPainting = edTool.length === 1 && edTool !== "E";
+    paintAt(editorCell(e));
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (state !== State.EDITOR) return;
+    edHover = editorCell(e);
+    if (edPainting && e.buttons & 1) paintAt(edHover);
+  });
+  window.addEventListener("pointerup", () => {
+    edPainting = false;
+  });
+
+  for (const input of [edName, edMessage, edLabel, edSelect]) {
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" || e.key === "Escape") input.blur();
+    });
+  }
+  edName.addEventListener("input", () => {
+    customLevels[edIndex].name = edName.value;
+    edSelect.options[edIndex].textContent = `${edIndex + 1}. ${edName.value || "Untitled"}`;
+    saveCustomLevels();
+    showEditorLevel();
+  });
+  edMessage.addEventListener("input", () => {
+    customLevels[edIndex].message = edMessage.value;
+    saveCustomLevels();
+  });
+  edSelect.addEventListener("change", () => {
+    edIndex = Number(edSelect.value);
+    showEditorLevel();
+    refreshEditorFields();
+    edSelect.blur();
+  });
+  document.getElementById("ed-new").addEventListener("click", () => {
+    customLevels.push(newCustomLevel());
+    edIndex = customLevels.length - 1;
+    saveCustomLevels();
+    showEditorLevel();
+    refreshEditorFields();
+  });
+  document.getElementById("ed-delete").addEventListener("click", () => {
+    if (!window.confirm(`Delete "${customLevels[edIndex].name}"?`)) return;
+    customLevels.splice(edIndex, 1);
+    if (!customLevels.length) customLevels.push(newCustomLevel());
+    edIndex = Math.max(0, edIndex - 1);
+    saveCustomLevels();
+    showEditorLevel();
+    refreshEditorFields();
+  });
+  document.getElementById("ed-play").addEventListener("click", playCustomLevel);
+  document.getElementById("ed-menu").addEventListener("click", closeEditor);
+  document.getElementById("editor-open-btn").addEventListener("click", (e) => {
+    e.currentTarget.blur();
+    openEditor();
+  });
+
+  // --------------------------------------------------------------------------
   // Input
   // --------------------------------------------------------------------------
   const keys = new Set();
@@ -2322,7 +2644,12 @@
   }
 
   window.addEventListener("keydown", (e) => {
-    if (isLocked) return;
+    if (lockShown) return;
+
+    if (state === State.EDITOR) {
+      if (e.code === "Escape") closeEditor();
+      return;
+    }
 
     if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !controlsModalOpen) {
       e.preventDefault();
@@ -3400,12 +3727,15 @@
     ctx.fillStyle = rgba(1.0, 0.25, 0.38, 0.35);
     ctx.fillRect(0, 33, W, 1);
 
-    const queueLabel = isDefaultOrder()
+    const custom = levelIdx === -1;
+    const queueLabel = custom
+      ? "MY LEVEL"
+      : isDefaultOrder()
       ? `LEVEL ${levelIdx + 1}/${LEVEL_COUNT}`
       : `LEVEL ${levelIdx + 1} (${orderPos + 1}/${levelOrder.length})`;
     drawText(`${queueLabel}  -  ${level.name}`, 14, 23, 16, [1, 0.84, 0.88]);
 
-    const pipCount = levelOrder.length;
+    const pipCount = custom ? 0 : levelOrder.length;
     const pipStep = pipCount <= 12 ? 15 : 11;
     const pipW = pipCount <= 12 ? 10 : 8;
     const pipStartX = 355;
@@ -3451,7 +3781,9 @@
       ctx.strokeStyle = rgba(1.0, 0.4, 0.5, 0.35 * a);
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      const bannerHeading = isDefaultOrder()
+      const bannerHeading = levelIdx === -1
+        ? "MY LEVEL"
+        : isDefaultOrder()
         ? `LEVEL ${levelIdx + 1} OF ${LEVEL_COUNT}`
         : `LEVEL ${levelIdx + 1}  (${orderPos + 1} OF ${levelOrder.length})`;
       drawText(bannerHeading, 0, 148, 22, [1, 0.62, 0.62, a], "center", W);
@@ -3468,6 +3800,7 @@
   function drawGame() {
     drawTiles();
     drawEnts();
+    drawLevelTexts();
     if (state === State.PLAY) {
       drawHero(
         pos,
@@ -3549,6 +3882,8 @@
       drawTitle();
     } else if (state === State.END) {
       drawEnd();
+    } else if (state === State.EDITOR) {
+      drawEditor();
     } else if (state === State.BOSS || state === State.SCENE) {
       if (blocksDirty) paintBlocks();
       if (state === State.BOSS) drawBoss();

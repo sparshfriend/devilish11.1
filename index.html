@@ -476,6 +476,28 @@
     }
     .slider-note { font-size: 12px; color: #a997c9; margin-bottom: 16px; }
     #cam-panel.on-top { z-index: 11; }
+
+    /* Level Editor */
+    #editor-bar {
+      position: absolute; top: 0; left: 0; right: 0; height: 22%; overflow-y: auto; z-index: 7;
+      display: none; flex-direction: column; justify-content: center; gap: 4px; padding: 4px 8px;
+      background: #180e29; font-size: 12px;
+    }
+    #editor-bar.active { display: flex; }
+    .ed-row { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; align-items: center; }
+    .ed-row input, .ed-row select {
+      padding: 3px 6px; font-size: 12px; border-radius: 5px; background: #0d0717; color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.22); max-width: 200px;
+    }
+    .ed-btn {
+      padding: 3px 8px; font-size: 12px; font-weight: 700; border-radius: 5px; cursor: pointer;
+      border: 1px solid rgba(255, 255, 255, 0.2); background: #2c1a4b; color: #f4e8ff;
+    }
+    .ed-btn.selected { background: #ffd35c; color: #1b102d; }
+    .ed-btn.primary { background: #e62e3d; }
+    #ed-status { color: #9de8ff; min-width: 40px; }
+    #stage.editing canvas#game { position: absolute; bottom: 0; left: 11%; width: 78%; height: 78%; touch-action: none; cursor: crosshair; }
+    #stage.editing #cam-panel { display: none; }
   </style>
 </head>
 <body>
@@ -496,6 +518,7 @@
           <button id="menu-cam-btn" class="menu-sec-btn" type="button">Hand Cam</button>
           <button id="camctl-open-btn" class="menu-sec-btn" type="button">Camera Control</button>
           <button id="player-open-btn" class="menu-sec-btn" type="button">Player Control</button>
+          <button id="editor-open-btn" class="menu-sec-btn" type="button">Level Editor</button>
         </div>
       </div>
       <div class="menu-bottom-card">
@@ -605,6 +628,24 @@
       </div>
     </div>
 
+    <!-- Level Editor Toolbar -->
+    <div id="editor-bar">
+      <div class="ed-row">
+        <select id="ed-select" aria-label="My levels"></select>
+        <input id="ed-name" maxlength="28" placeholder="Level name" aria-label="Level name" />
+        <input id="ed-message" maxlength="70" placeholder="Message shown at the top" aria-label="Message" />
+        <button id="ed-new" class="ed-btn" type="button">New</button>
+        <button id="ed-delete" class="ed-btn" type="button">Delete</button>
+        <button id="ed-play" class="ed-btn primary" type="button">Play</button>
+        <button id="ed-menu" class="ed-btn" type="button">Main Menu</button>
+      </div>
+      <div class="ed-row" id="ed-tools"></div>
+      <div class="ed-row">
+        <input id="ed-label" maxlength="40" placeholder="Words for the Text tool" aria-label="Text to place" />
+        <span id="ed-status"></span>
+      </div>
+    </div>
+
     <!-- Camera Control Modal -->
     <div id="camctl-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="camctl-title">
       <div class="wide-modal">
@@ -662,6 +703,7 @@
         <p>10 minutes of play elapsed. Enter passcode to unlock.</p>
         <input id="passcode-input" type="password" inputmode="numeric" maxlength="12" placeholder="Passcode" autocomplete="off" />
         <button id="unlock-btn" class="modal-btn primary" style="width: 100%;" type="button">Unlock</button>
+        <button id="lock-menu-btn" class="modal-btn" style="width: 100%; margin-top: 8px;" type="button">Main Menu</button>
         <div id="lock-error" class="err-msg"></div>
       </div>
     </div>
