@@ -4,7 +4,7 @@
   // DEVILISH - 20 Trials of Flame & Steel
   // HTML5 Canvas + Web Audio API platformer with visible hazards, persistent level order, & Hand Cam.
 
-  const State = { TITLE: 0, PLAY: 1, DEAD: 2, WON: 3, END: 4 };
+  const State = { TITLE: 0, PLAY: 1, DEAD: 2, WON: 3, END: 4, BOSS: 5, SCENE: 6 };
 
   const TS = 32;
   const COLS = 40;
@@ -419,8 +419,8 @@
     rectTile(g, "^", 27, 19, 1, 1);
     rectTile(g, "E", 36, 19);
     return {
-      name: "First Steps",
-      sub: "Tutorial — hop over spikes and step up onto ledges",
+      name: "The Entrance Hall",
+      sub: "Room 1: you slip inside the Devil's castle",
       palette: 0,
       grid: g,
       start: { x: 2, y: 19 },
@@ -440,8 +440,8 @@
     rectTile(g, "#", 28, 20, 12, 2);
     rectTile(g, "E", 36, 19);
     return {
-      name: "Glowing Pools",
-      sub: "Hop cleanly over the shallow magma pits",
+      name: "The Flooded Cellar",
+      sub: "Room 2: lava has filled the cellar",
       palette: 1,
       grid: g,
       start: { x: 2, y: 19 },
@@ -461,8 +461,8 @@
     rectTile(g, "#", 32, 20, 8, 2);
     rectTile(g, "E", 36, 19);
     return {
-      name: "Stepping Stones",
-      sub: "Cross the wide magma lake on sturdy ledges",
+      name: "The Lava Gallery",
+      sub: "Room 3: your brother's scarf lies across the lake",
       palette: 2,
       grid: g,
       start: { x: 2, y: 19 },
@@ -482,8 +482,8 @@
     rectTile(g, "#", 28, 18, 12, 4);
     rectTile(g, "E", 36, 17);
     return {
-      name: "Bouncy Pad",
-      sub: "Step onto the cyan spring pad to launch high",
+      name: "The Watchtower",
+      sub: "Room 4: climb up and look for him",
       palette: 0,
       grid: g,
       start: { x: 2, y: 19 },
@@ -503,8 +503,8 @@
     rectTile(g, "#", 31, 19, 9, 3);
     rectTile(g, "E", 36, 18);
     return {
-      name: "Amber Cracks",
-      sub: "Cracked amber stone breaks shortly after you land",
+      name: "The Cracked Library",
+      sub: "Room 5: the old floors are giving way",
       palette: 1,
       grid: g,
       start: { x: 2, y: 19 },
@@ -520,8 +520,8 @@
     rectTile(g, "^", 27, 19, 2, 1);
     rectTile(g, "E", 36, 19);
     return {
-      name: "Sawmill Path",
-      sub: "Jump cleanly over the patrolling sawblade",
+      name: "The Sawmill",
+      sub: "Room 6: the Devil's traps wake up",
       palette: 2,
       grid: g,
       start: { x: 2, y: 19 },
@@ -539,8 +539,8 @@
     rectTile(g, "^", 29, 19, 2, 1);
     rectTile(g, "E", 36, 19);
     return {
-      name: "Low Ceiling",
-      sub: "Run calmly under ceiling spikes — don't jump there",
+      name: "The Spiked Passage",
+      sub: "Room 7: stay low and keep moving",
       palette: 0,
       grid: g,
       start: { x: 2, y: 19 },
@@ -557,8 +557,8 @@
     rectTile(g, "#", 32, 19, 8, 3);
     rectTile(g, "E", 36, 18);
     return {
-      name: "Sky Ferry",
-      sub: "Step aboard the floating obsidian lifts",
+      name: "The Boiler Room",
+      sub: "Room 8: ride across the furnace",
       palette: 1,
       grid: g,
       start: { x: 2, y: 19 },
@@ -581,8 +581,8 @@
     rectTile(g, "#", 33, 19, 7, 3);
     rectTile(g, "E", 36, 18);
     return {
-      name: "Elevator Shaft",
-      sub: "Ride the lift up, then descend across amber stone",
+      name: "The Old Lift Shaft",
+      sub: "Room 9: you hear your brother calling",
       palette: 2,
       grid: g,
       start: { x: 2, y: 19 },
@@ -600,8 +600,8 @@
     rectTile(g, "#", 26, 18, 14, 4);
     rectTile(g, "E", 36, 17);
     return {
-      name: "Twin Blades",
-      sub: "Two horizontal saws guard either side of the pit",
+      name: "The Throne Gate",
+      sub: "Room 10: the Devil waits beyond this door",
       palette: 0,
       grid: g,
       start: { x: 2, y: 19 },
@@ -623,8 +623,8 @@
     rectTile(g, "#", 32, 18, 8, 4);
     rectTile(g, "E", 36, 17);
     return {
-      name: "Vertical Slice",
-      sub: "Time your leaps past rising and falling blades",
+      name: "The Escape Tunnel",
+      sub: "Room 11: chase the Devil as he flees",
       palette: 1,
       grid: g,
       start: { x: 2, y: 19 },
@@ -649,8 +649,8 @@
     rectTile(g, "#", 33, 13, 7, 9);
     rectTile(g, "E", 36, 12);
     return {
-      name: "Magma Staircase",
-      sub: "Climb across the lava canyon to the high spring",
+      name: "The Burning Stairs",
+      sub: "Room 12: follow his trail upward",
       palette: 2,
       grid: g,
       start: { x: 2, y: 19 },
@@ -671,8 +671,8 @@
     rectTile(g, "#", 34, 19, 6, 3);
     rectTile(g, "E", 37, 18);
     return {
-      name: "Broken Causeway",
-      sub: "Chain amber bridges around a central saw island",
+      name: "The Broken Bridge",
+      sub: "Room 13: he smashed the bridge behind him",
       palette: 0,
       grid: g,
       start: { x: 2, y: 19 },
@@ -691,8 +691,8 @@
     rectTile(g, "#", 34, 15, 6, 7);
     rectTile(g, "E", 37, 14);
     return {
-      name: "Spring & Lift",
-      sub: "Launch upward onto the sky ferry and clear the blade",
+      name: "The Bell Tower",
+      sub: "Room 14: leap high to catch up",
       palette: 1,
       grid: g,
       start: { x: 2, y: 19 },
@@ -717,8 +717,8 @@
     rectTile(g, "v", 31, 15, 3, 1);
     rectTile(g, "E", 37, 19);
     return {
-      name: "Tunnel of Steel",
-      sub: "Walk below the spike overhangs, jump the open pits",
+      name: "The Iron Hall",
+      sub: "Room 15: his deadliest corridor yet",
       palette: 2,
       grid: g,
       start: { x: 2, y: 19 },
@@ -739,8 +739,8 @@
     rectTile(g, "#", 34, 18, 6, 4);
     rectTile(g, "E", 37, 17);
     return {
-      name: "Clockwork Cavern",
-      sub: "Rhythm is key across three vertical blades",
+      name: "The Clock Room",
+      sub: "Room 16: time your every step",
       palette: 0,
       grid: g,
       start: { x: 2, y: 19 },
@@ -766,8 +766,8 @@
     rectTile(g, "#", 28, 7, 11, 1);
     rectTile(g, "E", 36, 6);
     return {
-      name: "Obsidian Ascent",
-      sub: "Bounce left, ride right, and finish high above",
+      name: "The Black Spire",
+      sub: "Room 17: climb to the top of the castle",
       palette: 1,
       grid: g,
       start: { x: 2, y: 19 },
@@ -789,8 +789,8 @@
     rectTile(g, "#", 35, 13, 5, 9);
     rectTile(g, "E", 37, 12);
     return {
-      name: "Twin Elevators",
-      sub: "Ascend two vertical lifts across the molten abyss",
+      name: "The Deep Furnace",
+      sub: "Room 18: down into the heart of fire",
       palette: 2,
       grid: g,
       start: { x: 2, y: 19 },
@@ -815,8 +815,8 @@
     rectTile(g, "#", 34, 14, 6, 8);
     rectTile(g, "E", 37, 13);
     return {
-      name: "Gauntlet of Ash",
-      sub: "Crumble, spring, elevator, and spinning steel",
+      name: "The Ash Prison",
+      sub: "Room 19: empty cells... he is near",
       palette: 0,
       grid: g,
       start: { x: 2, y: 19 },
@@ -841,8 +841,8 @@
     rectTile(g, "#", 34, 11, 6, 11);
     rectTile(g, "E", 37, 10);
     return {
-      name: "The Devil's Crown",
-      sub: "Hardest final trial — conquer every challenge",
+      name: "The Devil's Door",
+      sub: "Room 20: one last room before the final fight",
       palette: 1,
       grid: g,
       start: { x: 2, y: 19 },
@@ -881,7 +881,7 @@
     const showMenu = state === State.TITLE && !isAnyModalOpen();
     mainMenu.classList.toggle("active", showMenu);
 
-    const inGame = state === State.PLAY || state === State.DEAD || state === State.WON;
+    const inGame = state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS;
     pauseBtn.classList.toggle("visible", inGame && !isLocked);
 
     menuOrderSummary.textContent = formatOrderShort(levelOrder);
@@ -951,11 +951,21 @@
     deaths = 0;
     totalTime = 0.0;
     orderPos = 0;
-    loadLevel(levelOrder[0]);
-    beginPlay();
+    rescued = false;
+    boss = null;
+    startScene(INTRO, () => {
+      loadLevel(levelOrder[0]);
+      beginPlay();
+    });
   }
 
   function nextLevel() {
+    if (levelIdx === 9) startBoss(1);
+    else if (levelIdx === LEVEL_COUNT - 1) startBoss(2);
+    else advanceOrder();
+  }
+
+  function advanceOrder() {
     orderPos += 1;
     if (orderPos >= levelOrder.length) {
       state = State.END;
@@ -1261,7 +1271,7 @@
   // Emergency Pause (Pauses gameplay AND 10-minute session timer)
   // --------------------------------------------------------------------------
   function togglePause() {
-    if (isLocked || (state !== State.PLAY && state !== State.DEAD && state !== State.WON)) return;
+    if (isLocked || (state !== State.PLAY && state !== State.DEAD && state !== State.WON && state !== State.BOSS)) return;
     isPaused = !isPaused;
     saveSessionTime();
     keys.clear();
@@ -1277,8 +1287,12 @@
   pauseRestartBtn.addEventListener("click", () => {
     isPaused = false;
     pauseOverlay.classList.remove("active");
-    loadLevel(levelIdx, true);
-    beginPlay();
+    if (state === State.BOSS) {
+      startBoss(boss.num);
+    } else {
+      loadLevel(levelIdx, true);
+      beginPlay();
+    }
   });
   pauseMenuBtn.addEventListener("click", () => {
     isPaused = false;
@@ -1867,12 +1881,428 @@
       return;
     }
     if (!gHand) return;
-    if (gPalm && !gPrevPalm && gJumpCooldown <= 0.0 && (state === State.PLAY || state === State.DEAD)) {
+    if (gPalm && !gPrevPalm && gJumpCooldown <= 0.0 && (state === State.PLAY || state === State.DEAD || state === State.BOSS)) {
       pressJump(0.18);
       gJumpCooldown = 0.16;
     }
     gPrevPalm = gPalm;
   }
+
+  // --------------------------------------------------------------------------
+  // Story: opening, two devil boss fights, ending
+  // --------------------------------------------------------------------------
+  const FLOOR_Y = 20 * TS;
+  const BOSS_X = 1090;
+  const BROTHER_THEME = CLOAK_THEMES.length > 1 ? 1 : 0;
+  let boss = null;
+  let scene = null;
+  let rescued = false;
+
+  document.querySelector(".menu-logo p").textContent = "Rescue your brother from the Devil";
+
+  function brotherTheme() {
+    return CLOAK_THEMES[cloakIdx === BROTHER_THEME ? 2 : BROTHER_THEME];
+  }
+
+  function hero(x, y, size, face, walking, theme) {
+    drawHero({ x, y }, { x: size, y: size }, face, clock * 11.0, walking, false, 0, theme);
+  }
+
+  function drawDevil(x, y, size, opts = {}) {
+    const flap = opts.dead ? 0.35 : Math.sin(clock * 6.0) * 0.18;
+    ctx.save();
+    ctx.translate(x, y);
+    if (opts.dead) {
+      ctx.translate(0, -26 * size);
+      ctx.rotate(Math.PI / 2);
+    }
+    ctx.scale(size, size);
+
+    ctx.fillStyle = "#4a0d1c";
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * 20, -70);
+      ctx.rotate(side * flap);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(side * 62, -34);
+      ctx.lineTo(side * 50, -4);
+      ctx.lineTo(side * 58, 20);
+      ctx.lineTo(side * 32, 8);
+      ctx.lineTo(side * 24, 30);
+      ctx.lineTo(0, 18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = "#b3162b";
+    ctx.beginPath();
+    ctx.roundRect(-26, -78, 52, 62, 18);
+    ctx.fill();
+    ctx.fillRect(-20, -20, 13, 20);
+    ctx.fillRect(7, -20, 13, 20);
+    const arm = opts.throwing ? -26 : 0;
+    ctx.fillRect(-38, -70 + arm, 13, 34);
+    ctx.fillRect(25, -70, 13, 34);
+
+    ctx.beginPath();
+    ctx.arc(0, -98, 27, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#f2e3c2";
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 10, -120);
+      ctx.quadraticCurveTo(side * 34, -126, side * 32, -148);
+      ctx.quadraticCurveTo(side * 22, -130, side * 22, -112);
+      ctx.fill();
+    }
+
+    if (opts.dead) {
+      ctx.strokeStyle = "#1b0308";
+      ctx.lineWidth = 3;
+      for (const ex of [-10, 10]) {
+        ctx.beginPath();
+        ctx.moveTo(ex - 5, -105);
+        ctx.lineTo(ex + 5, -95);
+        ctx.moveTo(ex + 5, -105);
+        ctx.lineTo(ex - 5, -95);
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = "#ffd23f";
+      ctx.beginPath();
+      ctx.arc(-10, -101, 5, 0, Math.PI * 2);
+      ctx.arc(10, -101, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#1b0308";
+    ctx.fillRect(-12, -88, 24, 5);
+    ctx.restore();
+  }
+
+  function drawFloor() {
+    ctx.drawImage(blockLayer, 0, 0);
+  }
+
+  // ---- Boss fights ----------------------------------------------------------
+  function startBoss(num) {
+    const final = num === 2;
+    level = {
+      name: final ? "The Devil's Last Stand" : "The Devil's Throne",
+      sub: "",
+      palette: final ? 1 : 0,
+      tips: [],
+      entities: [],
+    };
+    grid = blankGrid();
+    rectTile(grid, "#", 0, 20, COLS, 2);
+    rectTile(grid, "#", 0, 0, 1, ROWS);
+    rectTile(grid, "#", COLS - 1, 0, 1, ROWS);
+    rectTile(grid, "#", 0, 0, COLS, 1);
+    crumbles.clear();
+    springAnim.clear();
+    ents = [];
+    parts = [];
+    standingPlat = null;
+    blocksDirty = true;
+    pos = { x: 220, y: FLOOR_Y };
+    vel = { x: 0, y: 0 };
+
+    boss = {
+      num,
+      total: final ? 18 : 12,
+      dodged: 0,
+      hearts: 3,
+      shots: [],
+      wait: 2.2,
+      hurt: 0,
+      lastArrival: 0,
+      time: 0,
+      endT: -1,
+    };
+    state = State.BOSS;
+    stateT = 0.0;
+    fadeIn = 1.0;
+    jumpBuf = 0.0;
+    face = 1;
+    squash = { x: 1, y: 1 };
+    syncMenuChrome();
+  }
+
+  function throwShot() {
+    const final = boss.num === 2;
+    const fire = Math.random() < 0.5;
+    const speed = fire ? (final ? 500 : 400) : (final ? 390 : 310);
+    // never let two attacks arrive too close together to jump both
+    const gap = final ? 1.0 : 1.2;
+    const arrival = boss.time + (BOSS_X - 60 - pos.x) / speed;
+    if (arrival < boss.lastArrival + gap) {
+      boss.wait = boss.lastArrival + gap - arrival;
+      return;
+    }
+    boss.lastArrival = arrival;
+    const r = fire ? 14 : 18;
+    boss.shots.push({ fire, r, speed, x: BOSS_X - 60, y: FLOOR_Y - 130, spin: 0 });
+    boss.wait = (final ? 0.9 : 1.25) + Math.random() * 0.5;
+    playSfx("vanish");
+  }
+
+  function updateBoss(dt) {
+    if (boss.endT >= 0) {
+      boss.endT += dt;
+      if (boss.endT >= 3.6) {
+        const num = boss.num;
+        boss = null;
+        if (num === 1) advanceOrder();
+        else startScene(OUTRO, () => {
+          rescued = true;
+          advanceOrder();
+        });
+      }
+      return;
+    }
+
+    boss.time += dt;
+    boss.hurt = Math.max(0, boss.hurt - dt);
+    totalTime += dt;
+    updatePlayer(dt);
+    pos.x = clamp(pos.x, 60, 640);
+
+    boss.wait -= dt;
+    if (boss.wait <= 0 && boss.dodged + boss.shots.length < boss.total) throwShot();
+
+    const body = { x: pos.x - PW / 2 + 3, y: pos.y - PH + 4, w: PW - 6, h: PH - 6 };
+    for (let i = boss.shots.length - 1; i >= 0; i--) {
+      const s = boss.shots[i];
+      s.x -= s.speed * dt;
+      s.y = Math.min(FLOOR_Y - s.r, s.y + 520 * dt);
+      s.spin += dt * 9;
+      if (boss.hurt <= 0 && circleHitsRect(s.x, s.y, s.r - 3, body)) {
+        boss.shots.splice(i, 1);
+        boss.hearts -= 1;
+        boss.hurt = 1.2;
+        shake = 12;
+        flash = 0.3;
+        playSfx("die");
+        if (boss.hearts <= 0) {
+          deaths += 1;
+          startBoss(boss.num);
+          return;
+        }
+      } else if (s.x < -40) {
+        boss.shots.splice(i, 1);
+        boss.dodged += 1;
+      }
+    }
+
+    if (boss.dodged >= boss.total) {
+      boss.endT = 0;
+      shake = 16;
+      playSfx("win");
+      burst({ x: BOSS_X, y: FLOOR_Y - 80 }, 60, [[1, 0.4, 0.2], [1, 0.85, 0.3]], 360, 500, 1.1, 5.5);
+    }
+  }
+
+  function drawBoss() {
+    drawFloor();
+    const final = boss.num === 2;
+    const t = boss.endT;
+    if (t < 0) {
+      drawDevil(BOSS_X, FLOOR_Y - 4 + Math.sin(clock * 2.5) * 5, 1.5, { throwing: boss.wait < 0.35 });
+    } else if (final) {
+      drawDevil(t > 0.8 ? BOSS_X - 150 : BOSS_X, FLOOR_Y, 1.5, { dead: t > 0.8 });
+    } else {
+      drawDevil(BOSS_X + t * t * 40, FLOOR_Y - t * t * 70, 1.5);
+    }
+
+    for (const s of boss.shots) {
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      if (s.fire) {
+        ctx.fillStyle = "rgba(255, 90, 20, 0.55)";
+        ctx.beginPath();
+        ctx.moveTo(0, -s.r);
+        ctx.lineTo(s.r * 3 + Math.sin(clock * 30) * 5, 0);
+        ctx.lineTo(0, s.r);
+        ctx.fill();
+        ctx.fillStyle = "#ff6a1a";
+        ctx.beginPath();
+        ctx.arc(0, 0, s.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#ffe06b";
+        ctx.beginPath();
+        ctx.arc(-2, 0, s.r * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.rotate(-s.spin);
+        ctx.fillStyle = "#8b8296";
+        ctx.beginPath();
+        for (let i = 0; i < 7; i++) {
+          const a = (i / 7) * Math.PI * 2;
+          const rr = s.r * (i % 2 ? 0.82 : 1.05);
+          ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        }
+        ctx.fill();
+        ctx.fillStyle = "#5c546a";
+        ctx.fillRect(-6, -5, 7, 7);
+      }
+      ctx.restore();
+    }
+
+    if (boss.hurt <= 0 || Math.floor(clock * 12) % 2 === 0) {
+      drawHero(pos, { x: squash.x * PLAYER_SCALE, y: squash.y * PLAYER_SCALE }, face, animT * 18.0,
+        onGround && Math.abs(vel.x) > 30.0, !onGround, vel.y);
+    }
+    resetTf();
+    for (const pt of parts) {
+      ctx.fillStyle = rgba(pt.c[0], pt.c[1], pt.c[2], clamp(pt.l / pt.m, 0, 1));
+      ctx.fillRect(pt.x - pt.s / 2, pt.y - pt.s / 2, pt.s, pt.s);
+    }
+
+    drawText(level.name.toUpperCase(), 0, 54, 30, [1, 0.55, 0.55], "center", W);
+    drawText("JUMP over the fire and rocks!", 0, 84, 19, [1, 0.92, 0.62], "center", W);
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.fillRect(W / 2 - 200, 100, 400, 12);
+    ctx.fillStyle = "#ff3b48";
+    ctx.fillRect(W / 2 - 200, 100, 400 * (1 - boss.dodged / boss.total), 12);
+    drawText(`LIVES: ${"♥".repeat(boss.hearts)}`, 0, 54, 22, [1, 0.5, 0.6], "right", W - 240);
+    drawText(fmtTime(Math.ceil(Math.max(0, TIME_LIMIT - limitTime))), 0, 82, 16, [0.92, 0.92, 1], "right", W - 240);
+    if (t >= 0) {
+      drawText(final ? "The Devil is defeated!" : "The Devil escapes!", 0, 280, 52, [1, 0.88, 0.5], "center", W);
+      drawText(final ? "Your brother must be close..." : "\"Catch me if you can! Your brother stays with me!\"",
+        0, 325, 24, [0.95, 0.85, 1], "center", W);
+    }
+    drawTopLeftInfo(22);
+  }
+
+  // ---- Cutscenes ------------------------------------------------------------
+  const SLIDE_TIME = 4.0;
+  const ease = (t) => clamp(t, 0, 1);
+
+  const INTRO = [
+    {
+      text: "You and your little brother lived a quiet life...",
+      draw: () => {
+        hero(560, FLOOR_Y, 3, 1, false);
+        hero(720, FLOOR_Y, 2.2, -1, false, brotherTheme());
+      },
+    },
+    {
+      text: "Until one night, the Devil came.",
+      draw: (t) => {
+        hero(560, FLOOR_Y, 3, 1, false);
+        hero(720, FLOOR_Y, 2.2, 1, false, brotherTheme());
+        drawDevil(1400 - 480 * ease(t / 2.5), FLOOR_Y - 60, 1.7);
+      },
+    },
+    {
+      text: "He grabbed your brother and flew to his castle!",
+      draw: (t) => {
+        const x = 800 + t * 170;
+        const y = FLOOR_Y - 60 - t * 90;
+        drawDevil(x, y, 1.7);
+        hero(x - 60, y + 20, 1.6, -1, false, brotherTheme());
+        hero(560, FLOOR_Y, 3, 1, false);
+      },
+    },
+    {
+      text: "Escape all 20 rooms of the castle. Bring him home.",
+      draw: (t) => {
+        hero(300 + t * 190, FLOOR_Y, 3, 1, true);
+      },
+    },
+  ];
+
+  function drawCage(x, open) {
+    ctx.strokeStyle = "#c9c2d8";
+    ctx.lineWidth = 5;
+    ctx.strokeRect(x - 70, FLOOR_Y - 140 - open * 220, 140, 140);
+    for (let i = -45; i <= 45; i += 22.5) {
+      ctx.beginPath();
+      ctx.moveTo(x + i, FLOOR_Y - 140 - open * 220);
+      ctx.lineTo(x + i, FLOOR_Y - open * 220);
+      ctx.stroke();
+    }
+  }
+
+  const OUTRO = [
+    {
+      text: "The Devil has fallen. Beyond him is the last room.",
+      draw: (t) => {
+        drawDevil(660, FLOOR_Y, 1.5, { dead: true });
+        hero(200 + t * 90, FLOOR_Y, 3, 1, true);
+      },
+    },
+    {
+      text: "\"Brother! You came for me!\"",
+      draw: (t) => {
+        hero(860, FLOOR_Y, 2.2, -1, false, brotherTheme());
+        drawCage(860, ease((t - 1.2) / 1.5));
+        hero(500, FLOOR_Y, 3, 1, false);
+      },
+    },
+    {
+      text: "At last, the two of you are together again.",
+      draw: (t) => {
+        const k = ease(t / 2);
+        hero(500 + 100 * k, FLOOR_Y, 3, 1, k < 1);
+        hero(860 - 170 * k, FLOOR_Y, 2.2, -1, k < 1, brotherTheme());
+        if (k >= 1) drawText("♥", 0, FLOOR_Y - 150 - Math.sin(clock * 3) * 8, 60, [1, 0.4, 0.55], "center", W);
+      },
+    },
+    {
+      text: "And so you walked home, side by side.  THE END",
+      draw: (t) => {
+        hero(420 + t * 150, FLOOR_Y, 3, 1, true);
+        hero(320 + t * 150, FLOOR_Y, 2.2, 1, true, brotherTheme());
+      },
+    },
+  ];
+
+  function startScene(slides, done) {
+    level = { name: "", sub: "", palette: slides === INTRO ? 2 : 1, tips: [], entities: [] };
+    grid = blankGrid();
+    rectTile(grid, "#", 0, 20, COLS, 2);
+    crumbles.clear();
+    ents = [];
+    parts = [];
+    blocksDirty = true;
+    scene = { slides, i: 0, t: 0, done };
+    state = State.SCENE;
+    fadeIn = 1.0;
+    keys.clear();
+    syncMenuChrome();
+  }
+
+  function advanceScene() {
+    scene.i += 1;
+    scene.t = 0;
+    fadeIn = 1.0;
+    if (scene.i >= scene.slides.length) {
+      const done = scene.done;
+      scene = null;
+      done();
+    }
+  }
+
+  function updateScene(dt) {
+    scene.t += dt;
+    if (scene.t >= SLIDE_TIME) advanceScene();
+  }
+
+  function drawScene() {
+    const slide = scene.slides[scene.i];
+    drawFloor();
+    slide.draw(scene.t);
+    resetTf();
+    drawText(slide.text, 0, 130, 34, [1, 0.94, 0.85], "center", W);
+    drawText("Press SPACE or click to continue", 0, 690, 17, [0.85, 0.8, 0.95], "center", W);
+  }
+
+  canvas.addEventListener("click", () => {
+    if (state === State.SCENE && !isAnyModalOpen()) advanceScene();
+  });
 
   // --------------------------------------------------------------------------
   // Input
@@ -1884,6 +2314,8 @@
       openPlayPassGate();
     } else if (state === State.END) {
       startRunFromOrder();
+    } else if (state === State.SCENE) {
+      advanceScene();
     } else {
       jumpBuf = Math.max(jumpBuf, bufTime);
     }
@@ -1892,7 +2324,7 @@
   window.addEventListener("keydown", (e) => {
     if (isLocked) return;
 
-    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !controlsModalOpen) {
+    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !controlsModalOpen) {
       e.preventDefault();
       togglePause();
       return;
@@ -1932,6 +2364,15 @@
       if (e.code === "Enter") {
         if (state === State.TITLE) openPlayPassGate();
         else startRunFromOrder();
+      }
+    } else if (state === State.SCENE || state === State.BOSS) {
+      if (e.code === "Enter" && state === State.SCENE) {
+        advanceScene();
+      } else if (e.code === "KeyR" && state === State.BOSS) {
+        startBoss(boss.num);
+      } else if (e.code === "Escape") {
+        state = State.TITLE;
+        syncMenuChrome();
       }
     } else if (state === State.PLAY || state === State.DEAD) {
       if (e.code === "KeyR") {
@@ -2798,8 +3239,8 @@
   }
 
   // Hooded Arcane Knight with Idle, Moving, Air animations & customizable Cloak Theme
-  function drawHero(at, sc, fc, phase, moving, airborne, airVy) {
-    const theme = CLOAK_THEMES[cloakIdx] || CLOAK_THEMES[0];
+  function drawHero(at, sc, fc, phase, moving, airborne, airVy, look) {
+    const theme = look || CLOAK_THEMES[cloakIdx] || CLOAK_THEMES[0];
     ctx.setTransform(sc.x, 0, 0, sc.y, at.x + camOff.x, at.y + camOff.y);
     const f = fc;
 
@@ -3084,8 +3525,10 @@
 
   function drawEnd() {
     drawText("VICTORY!", 0, 210, 98, [1.0, 0.85, 0.3], "center", W);
-    const sub = isDefaultOrder()
-      ? "All 20 trials conquered!"
+    const sub = rescued
+      ? "You rescued your brother!"
+      : isDefaultOrder()
+      ? "All 20 rooms escaped!"
       : `Completed custom order: ${levelOrder.map((i) => i + 1).join(" → ")}`;
     drawText(sub, 0, 270, 24, [0.92, 0.84, 1.0], "center", W);
     drawText(`Deaths: ${deaths}     Time: ${fmtTime(totalTime)}`, 0, 380, 36, [1, 1, 1], "center", W);
@@ -3106,6 +3549,10 @@
       drawTitle();
     } else if (state === State.END) {
       drawEnd();
+    } else if (state === State.BOSS || state === State.SCENE) {
+      if (blocksDirty) paintBlocks();
+      if (state === State.BOSS) drawBoss();
+      else drawScene();
     } else {
       drawGame();
     }
@@ -3163,7 +3610,7 @@
       }
 
       if (!isAnyModalOpen()) {
-        if (state === State.PLAY || state === State.DEAD || state === State.WON) {
+        if (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) {
           limitTime += dt;
           if (Math.abs(limitTime - savedLimitTime) >= 1.0) saveSessionTime();
           if (limitTime >= TIME_LIMIT) {
@@ -3188,6 +3635,10 @@
               loadLevel(levelIdx, true);
               beginPlay();
             }
+          } else if (state === State.BOSS) {
+            updateBoss(dt);
+          } else if (state === State.SCENE) {
+            updateScene(dt);
           } else if (state === State.WON) {
             stateT += dt;
             if (stateT >= 0.9) {
