@@ -1329,12 +1329,10 @@
         camCtx.lineTo(pts[b][0], pts[b][1]);
         camCtx.stroke();
       }
-      for (let i = 0; i < pts.length; i++) {
-        camCtx.fillStyle = i === 9 ? "#00ffb4" : "#ffdcb4";
-        camCtx.beginPath();
-        camCtx.arc(pts[i][0], pts[i][1], i === 9 ? 3.5 : 2, 0, Math.PI * 2);
-        camCtx.fill();
-      }
+      camCtx.fillStyle = "#00ffb4";
+      camCtx.beginPath();
+      camCtx.arc(pts[9][0], pts[9][1], 3.5, 0, Math.PI * 2);
+      camCtx.fill();
     } else if (gFallbackMode && gHand) {
       camCtx.fillStyle = gPalm ? "#50ff78" : "#00ffb4";
       camCtx.beginPath();
@@ -1474,6 +1472,113 @@
     });
   }
 
+  // Hand AI runs in a background thread so detection never stalls the game
+  const VISION_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+  const MODEL_URL =
+    "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+  const HAND_WORKER_SRC = `
+    let landmarker = null;
+    onmessage = async (e) => {
+      const m = e.data;
+      if (m.type === "init") {
+        try {
+          const vision = await import(m.base + "/vision_bundle.mjs");
+          const fileset = await vision.FilesetResolver.forVisionTasks(m.base + "/wasm");
+          landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+            baseOptions: { modelAssetPath: m.model, delegate: "CPU" },
+            runningMode: "VIDEO",
+            numHands: 1,
+            minHandDetectionConfidence: 0.42,
+            minHandPresenceConfidence: 0.42,
+            minTrackingConfidence: 0.42,
+          });
+          postMessage({ type: "ready" });
+        } catch (err) {
+          postMessage({ type: "fail", error: String(err) });
+        }
+        return;
+      }
+      let hand = null;
+      let ok = true;
+      try {
+        hand = landmarker.detectForVideo(m.frame, m.ts).landmarks[0] || null;
+      } catch (_) {
+        ok = false;
+      }
+      m.frame.close();
+      postMessage({ type: "result", hand, ok });
+    };
+  `;
+  let handWorker = null;
+  let workerBusy = false;
+  let workerErrors = 0;
+
+  function dropHandWorker() {
+    if (handWorker) handWorker.terminate();
+    handWorker = null;
+    workerBusy = false;
+  }
+
+  function useMotionMode() {
+    dropHandWorker();
+    gFallbackMode = true;
+    gLastLms = null;
+    camBtn.textContent = "Hand Cam: Motion (G)";
+  }
+
+  function startHandWorker() {
+    if (handWorker) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let worker;
+      try {
+        const url = URL.createObjectURL(new Blob([HAND_WORKER_SRC], { type: "text/javascript" }));
+        worker = new Worker(url);
+      } catch (_) {
+        resolve(false);
+        return;
+      }
+      const fail = () => {
+        clearTimeout(timer);
+        worker.terminate();
+        resolve(false);
+      };
+      const timer = setTimeout(fail, 30000);
+      worker.onerror = fail;
+      worker.onmessage = (e) => {
+        if (e.data.type !== "ready") {
+          fail();
+          return;
+        }
+        clearTimeout(timer);
+        handWorker = worker;
+        workerBusy = false;
+        workerErrors = 0;
+        worker.onerror = useMotionMode;
+        worker.onmessage = (ev) => {
+          workerBusy = false;
+          workerErrors = ev.data.ok ? 0 : workerErrors + 1;
+          if (workerErrors >= 3) useMotionMode();
+          else if (ev.data.ok && gEnabled) processLandmarks(ev.data.hand);
+        };
+        resolve(true);
+      };
+      worker.postMessage({ type: "init", base: VISION_URL, model: MODEL_URL });
+    });
+  }
+
+  function sendFrameToWorker(ts) {
+    const worker = handWorker;
+    workerBusy = true;
+    createImageBitmap(camProcCanvas)
+      .then((frame) => {
+        if (worker === handWorker) worker.postMessage({ type: "frame", frame, ts }, [frame]);
+        else frame.close();
+      })
+      .catch(() => {
+        workerBusy = false;
+      });
+  }
+
   async function openCameraStream() {
     if (camStream) {
       for (const t of camStream.getTracks()) t.stop();
@@ -1481,7 +1586,7 @@
     }
     try {
       camStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 30 }, facingMode: "user" },
         audio: false,
       });
     } catch (_) {
@@ -1565,8 +1670,9 @@
       }
 
       const isNewFrame = camVideo.currentTime !== gLastDetectVideoTime;
-      if (isNewFrame) drawCamPreview(gLastLms);
-      if (isNewFrame && now - gLastDetectAt >= 20) {
+      // 20 checks a second with the worker; fewer if detection has to share the game thread
+      const interval = handWorker || gFallbackMode ? 50 : 100;
+      if (isNewFrame && !workerBusy && now - gLastDetectAt >= interval) {
         gLastDetectAt = now;
         gLastDetectVideoTime = camVideo.currentTime;
 
@@ -1579,8 +1685,13 @@
         }
         camProcCtx.drawImage(camVideo, 0, 0, targetW, targetH);
 
+        drawCamPreview(gLastLms);
+
         if (gFallbackMode) {
           fallbackDetectHand();
+        } else if (handWorker) {
+          gLastDetectTs = Math.max(gLastDetectTs + 1, Math.round(now));
+          sendFrameToWorker(gLastDetectTs);
         } else if (handLandmarker && !gRecreatingLandmarker) {
           const detectTs = Math.max(gLastDetectTs + 1, Math.round(now));
           gLastDetectTs = detectTs;
@@ -1613,7 +1724,7 @@
       await openCameraStream();
       camBtn.textContent = "Loading Hand AI...";
       try {
-        await initLandmarker(gForceCpu);
+        if (!(await startHandWorker())) await initLandmarker(gForceCpu);
         camBtn.textContent = "Hand Cam: ON (G)";
       } catch (_) {
         gFallbackMode = true;
@@ -2120,6 +2231,7 @@
   // Particles & Embers
   // --------------------------------------------------------------------------
   function burst(p, n, cols, spd, grav, life, size) {
+    if (gEnabled) n = Math.ceil(n / 3);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
       const s = randRange(0.3, 1.0) * spd;
@@ -2260,7 +2372,8 @@
     if (!bgCache[idx]) bgCache[idx] = paintBackdrop(PALETTES[idx]);
     ctx.drawImage(bgCache[idx], -PAD, -PAD);
 
-    for (const e of embers) {
+    // Background dots are switched off while the hand cam is running
+    for (const e of gEnabled ? [] : embers) {
       const a = 0.28 + 0.24 * Math.sin(clock * 2.2 + e.ph);
       ctx.fillStyle = rgba(1.0, 0.45, 0.18, a * 0.35);
       ctx.beginPath();
@@ -3030,7 +3143,7 @@
   });
 
   // Init
-  for (let i = 0; i < 55; i++) {
+  for (let i = 0; i < 24; i++) {
     embers.push({
       x: randRange(0.0, W),
       y: randRange(0.0, H),
