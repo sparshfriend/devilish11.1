@@ -24,8 +24,7 @@
   const STORAGE_CLEARS_KEY = "devilish_clears";
 
   // Gesture controls (Webcam + MediaPipe HandLandmarker + local fallback)
-  const GESTURE_DEADZONE = 0.055;
-  const GESTURE_FULL = 0.16;
+  const GESTURE_RAMP = 0.105;
   const GESTURE_HOLD_GRACE = 0.30;
   const GESTURE_TIMEOUT = 0.90;
   const GESTURE_ALPHA = 0.62;
@@ -189,12 +188,17 @@
     localStorage.setItem(STORAGE_TIME_KEY, limitTime.toFixed(2));
   }
 
+  let gDeadzone = 0.055;
+  let speedMul = 1;
+  let jumpMul = 1;
+
   let isPaused = false;
   let playPassOpen = false;
   let orderModalOpen = false;
   let orderContext = "play"; // "play" | "settings"
   let settingsModalOpen = false;
   let controlsModalOpen = false;
+  let tuningOverlay = null;
 
   let levelTime = 0.0;
   let shake = 0.0;
@@ -856,7 +860,7 @@
   // UI & Overlay Helpers
   // --------------------------------------------------------------------------
   function isAnyModalOpen() {
-    return isLocked || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || controlsModalOpen;
+    return isLocked || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || controlsModalOpen || tuningOverlay !== null;
   }
 
   function isDefaultOrder() {
@@ -1190,6 +1194,70 @@
   });
 
   // --------------------------------------------------------------------------
+  // Camera Control & Player Control
+  // --------------------------------------------------------------------------
+  function bindSlider(id, key, fallback, apply) {
+    const input = document.getElementById(`${id}-slider`);
+    const output = document.getElementById(`${id}-value`);
+    const set = (v) => {
+      input.value = v; // the slider clamps to its own min / max
+      output.textContent = `${input.value}%`;
+      apply(Number(input.value));
+      localStorage.setItem(key, input.value);
+    };
+    input.addEventListener("input", () => set(input.value));
+    set(Number(localStorage.getItem(key)) || fallback);
+    return () => set(fallback);
+  }
+
+  const resetZone = bindSlider("zone", "devilish_zone", 11, (v) => {
+    gDeadzone = v / 200; // the slider is the full centre width, this is half of it
+    document.getElementById("zone-center").style.width = `${v}%`;
+  });
+  const resetSpeed = bindSlider("speed", "devilish_speed", 100, (v) => {
+    speedMul = v / 100;
+  });
+  const resetJump = bindSlider("jump", "devilish_jump", 100, (v) => {
+    jumpMul = Math.sqrt(v / 100); // height grows with velocity squared
+  });
+
+  const camctlOverlay = document.getElementById("camctl-overlay");
+  const playerOverlay = document.getElementById("player-overlay");
+
+  function openTuning(overlay) {
+    ensureAudio();
+    tuningOverlay = overlay;
+    overlay.classList.add("active");
+    // keep the live camera preview visible while adjusting the centre
+    document.getElementById("cam-panel").classList.toggle("on-top", overlay === camctlOverlay);
+    syncMenuChrome();
+  }
+
+  function closeTuning() {
+    if (!tuningOverlay) return;
+    tuningOverlay.classList.remove("active");
+    tuningOverlay = null;
+    document.getElementById("cam-panel").classList.remove("on-top");
+    syncMenuChrome();
+  }
+
+  document.getElementById("camctl-open-btn").addEventListener("click", (e) => {
+    e.currentTarget.blur();
+    openTuning(camctlOverlay);
+  });
+  document.getElementById("player-open-btn").addEventListener("click", (e) => {
+    e.currentTarget.blur();
+    openTuning(playerOverlay);
+  });
+  document.getElementById("camctl-close-btn").addEventListener("click", closeTuning);
+  document.getElementById("player-close-btn").addEventListener("click", closeTuning);
+  document.getElementById("camctl-reset-btn").addEventListener("click", resetZone);
+  document.getElementById("player-reset-btn").addEventListener("click", () => {
+    resetSpeed();
+    resetJump();
+  });
+
+  // --------------------------------------------------------------------------
   // Emergency Pause (Pauses gameplay AND 10-minute session timer)
   // --------------------------------------------------------------------------
   function togglePause() {
@@ -1232,6 +1300,7 @@
     if (orderModalOpen) closeOrderModal();
     if (settingsModalOpen) closeSettings();
     if (controlsModalOpen) closeControls();
+    closeTuning();
     localStorage.setItem(STORAGE_TIME_KEY, String(limitTime));
     localStorage.setItem(STORAGE_LOCK_KEY, "1");
     lockError.textContent = "";
@@ -1309,8 +1378,8 @@
     camCtx.drawImage(camVideo, 0, 0, pw, ph);
     camCtx.restore();
 
-    const dzL = clamp((gCenter - GESTURE_DEADZONE) * pw, 0, pw);
-    const dzR = clamp((gCenter + GESTURE_DEADZONE) * pw, 0, pw);
+    const dzL = clamp((gCenter - gDeadzone) * pw, 0, pw);
+    const dzR = clamp((gCenter + gDeadzone) * pw, 0, pw);
     camCtx.strokeStyle = "rgba(180, 180, 220, 0.45)";
     camCtx.lineWidth = 1;
     camCtx.strokeRect(dzL, 0, dzR - dzL, ph);
@@ -1346,10 +1415,10 @@
       if (gPalm) {
         label = "PALM - JUMP";
         col = "#50ff78";
-      } else if (gX < gCenter - GESTURE_DEADZONE) {
+      } else if (gX < gCenter - gDeadzone) {
         label = "LEFT";
         col = "#ffc850";
-      } else if (gX > gCenter + GESTURE_DEADZONE) {
+      } else if (gX > gCenter + gDeadzone) {
         label = "RIGHT";
         col = "#ffc850";
       } else {
@@ -1836,6 +1905,7 @@
         else if (orderModalOpen) closeOrderModal();
         else if (settingsModalOpen) closeSettings();
         else if (controlsModalOpen) closeControls();
+        else closeTuning();
       }
       return;
     }
@@ -2065,8 +2135,8 @@
     if (dir === 0.0 && gEnabled && gHand) {
       const off = gX - gCenter;
       const mag = Math.abs(off);
-      if (mag > GESTURE_DEADZONE) {
-        const norm = clamp((mag - GESTURE_DEADZONE) / (GESTURE_FULL - GESTURE_DEADZONE), 0.0, 1.0);
+      if (mag > gDeadzone) {
+        const norm = clamp((mag - gDeadzone) / GESTURE_RAMP, 0.0, 1.0);
         dir = Math.sign(off) * (0.55 + 0.45 * norm);
       }
     }
@@ -2074,7 +2144,7 @@
     if (dir !== 0.0) face = dir > 0.0 ? 1 : -1;
     let acc = onGround ? ACC_G : ACC_A;
     if (dir === 0.0) acc = onGround ? FRIC_G : FRIC_A;
-    vel.x = moveToward(vel.x, dir * RUN, acc * dt);
+    vel.x = moveToward(vel.x, dir * RUN * speedMul, acc * speedMul * dt);
 
     jumpBuf -= dt;
     coyote -= dt;
@@ -2082,7 +2152,7 @@
 
     // Consistent full-height jump on every tap or hold
     if (jumpBuf > 0.0 && coyote > 0.0) {
-      vel.y = JUMP_V;
+      vel.y = JUMP_V * jumpMul;
       jumpBuf = 0.0;
       coyote = 0.0;
       onGround = false;
@@ -2869,7 +2939,7 @@
     ctx.stroke();
 
     if (gEnabled && gHand) {
-      const normOff = clamp((gX - gCenter) / GESTURE_FULL, -1.0, 1.0);
+      const normOff = clamp((gX - gCenter) / (gDeadzone + GESTURE_RAMP), -1.0, 1.0);
       const mx = barX + barW * 0.5 + normOff * (barW * 0.5 - 3.0);
       ctx.fillStyle = rgba(gCol[0], gCol[1], gCol[2]);
       ctx.fillRect(mx - 2.0, barY - 1.0, 4.0, 8.0);
