@@ -29,6 +29,8 @@
   const GESTURE_HOLD_GRACE = 0.10;
   const GESTURE_TIMEOUT = 0.35;
   const GESTURE_ALPHA = 0.94;
+  const GESTURE_LEAD = 0.045; // seconds of look-ahead used to hide camera/inference delay
+  const PALM_RELEASE_FRAMES = 2; // closed-hand frames needed before the jump re-arms (stops flicker double-jumps)
 
   // Player tuning (bigger hero + consistent full-height jump on every tap)
   const PW = 25.0;
@@ -253,6 +255,12 @@
   let gAge = 999.0;
   let gJumpCooldown = 0.0;
   let gSmoothedX = null;
+  let gVx = 0.0; // hand x velocity (screen widths / second)
+  let gLastResultAt = 0;
+  let gPalmMiss = 0;
+  let gMoving = false; // zone hysteresis
+  let gSendAt = 0;
+  let gLatencyMs = 0;
   let gLastLms = null;
   let gLastVideoTime = -1;
   let gLastPreviewVideoTime = -1;
@@ -2315,13 +2323,33 @@
 
   function processLandmarks(lms) {
     if (lms) {
+      const lostFor = gAge;
       gLastLms = lms;
       gAge = 0.0;
       const rawX = 1.0 - (lms[9].x + lms[0].x) * 0.5;
+      // Hand came back after a gap: snap to it instead of sliding in from the stale position.
+      if (lostFor > 0.25) {
+        gSmoothedX = null;
+        gVx = 0.0;
+      }
+      const prevX = gSmoothedX;
       gSmoothedX = gSmoothedX === null ? rawX : GESTURE_ALPHA * rawX + (1.0 - GESTURE_ALPHA) * gSmoothedX;
       gX = clamp(gSmoothedX, 0.0, 1.0);
+      const nowMs = performance.now();
+      if (prevX !== null && gLastResultAt > 0) {
+        const dtS = clamp((nowMs - gLastResultAt) / 1000.0, 0.012, 0.1);
+        gVx = 0.6 * gVx + 0.4 * ((gSmoothedX - prevX) / dtS);
+      }
+      gLastResultAt = nowMs;
       gHand = true;
-      gPalm = isOpenPalm(lms);
+      // Open palm switches on instantly; it only switches off after a couple of closed frames.
+      if (isOpenPalm(lms)) {
+        gPalmMiss = 0;
+        gPalm = true;
+      } else {
+        gPalmMiss += 1;
+        if (gPalmMiss >= PALM_RELEASE_FRAMES) gPalm = false;
+      }
       if (gPalm && !gPrevPalm && gJumpCooldown <= 0.0 && !isPaused && !isAnyModalOpen() && gEnabled && gCamActive) {
         if (state === State.PLAY || state === State.DEAD || state === State.BOSS) {
           pressJump(0.18);
@@ -2374,6 +2402,7 @@
       const my = sumY / count;
       gSmoothedX = gSmoothedX === null ? mx : GESTURE_ALPHA * mx + (1.0 - GESTURE_ALPHA) * gSmoothedX;
       gX = clamp(gSmoothedX, 0.0, 1.0);
+      gVx = 0.0;
       gFallbackY = lerp(gFallbackY, my, 0.45);
       gHand = true;
       gAge = 0.0;
@@ -2547,6 +2576,7 @@
         worker.onerror = useMotionMode;
         worker.onmessage = (ev) => {
           workerBusy = false;
+          gLatencyMs = lerp(gLatencyMs, performance.now() - gSendAt, 0.2);
           workerErrors = ev.data.ok ? 0 : workerErrors + 1;
           if (workerErrors >= 3) useMotionMode();
           else if (ev.data.ok && gEnabled) processLandmarks(ev.data.hand);
@@ -2560,6 +2590,7 @@
   function sendFrameToWorker(ts, targetW, targetH) {
     const worker = handWorker;
     workerBusy = true;
+    gSendAt = performance.now();
     let bitmapPromise;
     try {
       bitmapPromise = createImageBitmap(camVideo, { resizeWidth: targetW, resizeHeight: targetH, resizeQuality: "low" });
@@ -3988,12 +4019,21 @@
     if (keys.has("ArrowLeft") || keys.has("KeyA")) dir -= 1.0;
     if (keys.has("ArrowRight") || keys.has("KeyD")) dir += 1.0;
     if (dir === 0.0 && gEnabled && gHand) {
-      const off = gX - gCenter;
+      // Look ahead along the hand's velocity to cancel camera + inference delay.
+      const lead = gAge < 0.08 ? clamp(gVx * GESTURE_LEAD, -0.03, 0.03) : 0.0;
+      const off = gX + lead - gCenter;
       const mag = Math.abs(off);
-      if (mag > gDeadzone) {
+      // Hysteresis: easier to keep moving than to start, so the zone edge doesn't flicker.
+      const thr = gMoving ? gDeadzone * 0.8 : gDeadzone;
+      if (mag > thr) {
+        gMoving = true;
         const norm = clamp((mag - gDeadzone) / GESTURE_RAMP, 0.0, 1.0);
         dir = Math.sign(off) * (0.75 + 0.25 * norm);
+      } else {
+        gMoving = false;
       }
+    } else {
+      gMoving = false;
     }
 
     if (dir !== 0.0) face = dir > 0.0 ? 1 : -1;
@@ -4781,7 +4821,7 @@
     let gCol = [0.65, 0.65, 0.72];
     if (gEnabled) {
       if (gHand) {
-        gLabel = gFallbackMode ? "HAND: MOTION" : "HAND: ON";
+        gLabel = gFallbackMode ? "HAND: MOTION" : `HAND: ON ${Math.round(gLatencyMs)}ms`;
         gCol = [0.35, 0.95, 0.45];
       } else {
         gLabel = "HAND: SHOW HAND";
