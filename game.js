@@ -1,10 +1,10 @@
 (() => {
   "use strict";
 
-  // DEVILISH - 20 Trials of Flame & Steel
+  // DEVILISH - 5 Epic Trials & The Infernal Sovereign + 20 Extra Levels
   // HTML5 Canvas + Web Audio API platformer with visible hazards, persistent level order, & Hand Cam.
 
-  const State = { TITLE: 0, PLAY: 1, DEAD: 2, WON: 3, END: 4, BOSS: 5, SCENE: 6, EDITOR: 7 };
+  const State = { TITLE: 0, PLAY: 1, DEAD: 2, WON: 3, END: 4, BOSS: 5, SCENE: 6, EDITOR: 7, GAMEOVER: 8 };
 
   const TS = 32;
   const COLS = 40;
@@ -12,8 +12,18 @@
   const W = 1280.0;
   const H = 704.0;
   const LEVEL_COUNT = 20;
+  const MAIN_LEVEL_COUNT = 5;
   const STORAGE_TLIMIT_KEY = "devilish_time_limit";
+  const STORAGE_TIMER_OFF_KEY = "devilish_timer_off";
+  const STORAGE_LIVES_KEY = "devilish_max_lives";
+  let timerDisabled = localStorage.getItem(STORAGE_TIMER_OFF_KEY) === "1";
   let TIME_LIMIT = Math.max(60, Number(localStorage.getItem(STORAGE_TLIMIT_KEY)) || 600.0); // default 10 minutes (changeable from main menu)
+  let maxLives = (() => {
+    const raw = localStorage.getItem(STORAGE_LIVES_KEY);
+    if (raw === null) return 5;
+    const n = parseInt(raw, 10);
+    return Number.isInteger(n) && n >= 0 ? clamp(n, 0, 99) : 5;
+  })();
   const LOCK_PASSCODE = "0000";
   const PLAY_PASSCODE = "0000";
 
@@ -63,10 +73,12 @@
 
   const mainMenu = document.getElementById("main-menu");
   const playBtn = document.getElementById("play-btn");
+  const extraLevelsBtn = document.getElementById("extra-levels-btn");
   const settingsOpenBtn = document.getElementById("settings-open-btn");
   const controlsOpenBtn = document.getElementById("controls-open-btn");
   const menuCamBtn = document.getElementById("menu-cam-btn");
   const menuOrderSummary = document.getElementById("menu-order-summary");
+  const menuLivesSummary = document.getElementById("menu-lives-summary");
   const menuCloakSummary = document.getElementById("menu-cloak-summary");
   const menuClearsSummary = document.getElementById("menu-clears-summary");
   const menuTimeSummary = document.getElementById("menu-time-summary");
@@ -75,6 +87,14 @@
   const timerOverlay = document.getElementById("timer-overlay");
   const timerValue = document.getElementById("timer-value");
   const timerMsg = document.getElementById("timer-msg");
+  const timerOffBtn = document.getElementById("timer-off-btn");
+
+  const livesOpenBtn = document.getElementById("lives-open-btn");
+  const livesOverlay = document.getElementById("lives-overlay");
+  const livesValue = document.getElementById("lives-value");
+  const livesMinusBtn = document.getElementById("lives-minus");
+  const livesPlusBtn = document.getElementById("lives-plus");
+  const livesDoneBtn = document.getElementById("lives-done");
   const shiftOverlay = document.getElementById("shift-overlay");
   const shiftCurrent = document.getElementById("shift-current");
   const pauseBtn = document.getElementById("pause-btn");
@@ -179,12 +199,16 @@
   }
 
   let state = State.TITLE;
+  let runMode = "main"; // "main" (5 levels) | "extra" (20 extra levels) | "editor"
+  let mainIdx = 0;
   let levelOrder = loadSavedOrder();
   let orderPos = 0;
   let levelIdx = 0;
   let level = null;
   let grid = [];
   let startCell = { x: 2, y: 19 };
+  let checkpoint = null;
+  let checkpointToastT = 0.0;
   let crumbles = new Map();
   let ents = [];
   let springAnim = new Map();
@@ -200,9 +224,10 @@
   let animT = 0.0;
 
   let deaths = 0;
+  let livesLeft = maxLives;
   let totalTime = 0.0;
   let limitTime = Number(localStorage.getItem(STORAGE_TIME_KEY)) || 0.0;
-  let isLocked = localStorage.getItem(STORAGE_LOCK_KEY) === "1" || limitTime >= TIME_LIMIT;
+  let isLocked = !timerDisabled && (localStorage.getItem(STORAGE_LOCK_KEY) === "1" || limitTime >= TIME_LIMIT);
   let cloakIdx = clamp(parseInt(localStorage.getItem(STORAGE_CLOAK_KEY) || "0", 10) || 0, 0, CLOAK_THEMES.length - 1);
   let isMuted = localStorage.getItem(STORAGE_MUTE_KEY) === "1";
   let totalClears = parseInt(localStorage.getItem(STORAGE_CLEARS_KEY) || "0", 10) || 0;
@@ -220,6 +245,7 @@
   let isPaused = false;
   let lockShown = false;
   let playPassOpen = false;
+  let playPassTarget = "main"; // "main" | "extra"
   let orderModalOpen = false;
   let orderContext = "play"; // "play" | "settings"
   let settingsModalOpen = false;
@@ -227,6 +253,7 @@
   let controlsModalOpen = false;
   let tuningOverlay = null;
   let timerModalOpen = false;
+  let livesModalOpen = false;
   let shiftModalOpen = false;
   let shiftPos = 0;
 
@@ -446,12 +473,10 @@
 
   function musicMode() {
     if (isLocked || lockShown) return null;
-    if (state === State.BOSS) return boss && boss.num === 2 ? "boss2" : "boss1";
-    if (state === State.SCENE) {
-      return scene && scene.slides === OUTRO ? "scene_outro" : "scene_intro";
-    }
+    if (state === State.BOSS) return "boss2";
     if (state === State.TITLE) return "title";
     if (state === State.END) return "end";
+    if (state === State.GAMEOVER) return "title";
     if (state === State.PLAY || state === State.DEAD || state === State.WON) {
       const themeIdx = levelIdx >= 0 ? levelIdx % 4 : 0;
       return `level${themeIdx}`;
@@ -628,8 +653,7 @@
     const customTrackActive = customMusicGroup !== null && !customMusicAudio.paused;
     const customMusicOwnsThisState = customMusicSessionActive && (
       state === State.PLAY || state === State.DEAD || state === State.WON ||
-      state === State.BOSS || state === State.END ||
-      (state === State.SCENE && scene && scene.slides === OUTRO)
+      state === State.BOSS || state === State.END || state === State.GAMEOVER
     );
     const target = (customTrackActive || customMusicOwnsThisState) ? 0.0 : !mode ? 0.0 : isPaused ? 0.08 : isAnyModalOpen() ? 0.18 : isBoss ? 0.65 : mode.startsWith("level") ? 0.50 : mode.startsWith("scene") ? 0.48 : 0.36;
     music.gain.gain.setTargetAtTime(target, now, 0.12);
@@ -924,11 +948,8 @@
   function syncCustomMusicToGame() {
     if (customMusicPreview) return;
 
-    // The ending cinematic returns to the Level soundtrack before the final
-    // screen; the final screen itself fades that soundtrack completely out.
-    const isOutroScene = state === State.SCENE && scene && scene.slides === OUTRO;
     const desiredGroup = state === State.BOSS ? "boss" :
-      (state === State.PLAY || state === State.DEAD || state === State.WON || isOutroScene)
+      (state === State.PLAY || state === State.DEAD || state === State.WON)
         ? "levels" : null;
 
     if (isPaused || isLocked || lockShown) {
@@ -1132,6 +1153,287 @@
       speed,
       t: 0.0,
       dir: 1,
+    };
+  }
+
+  function pendulum(ax, ay, lenTiles = 4.2, maxAngleDeg = 42, speed = 1.8, phase = 0.0) {
+    const px = ax * TS + 16;
+    const py = ay * TS + 16;
+    const len = lenTiles * TS;
+    const maxA = (maxAngleDeg * Math.PI) / 180;
+    const ang = maxA * Math.sin(phase);
+    return {
+      type: "pendulum",
+      ax: px,
+      ay: py,
+      len,
+      maxA,
+      speed,
+      phase,
+      ang,
+      x: px + Math.sin(ang) * len,
+      y: py + Math.cos(ang) * len,
+      r: 18,
+    };
+  }
+
+  function geyser(x, y, maxHTiles = 3.5, period = 3.4, activeDur = 1.1, phase = 0.0) {
+    return {
+      type: "geyser",
+      x: x * TS,
+      y: (y + 1) * TS,
+      w: TS,
+      maxH: maxHTiles * TS,
+      period,
+      activeDur,
+      phase,
+      state: "idle",
+      curH: 0,
+      warn: 0,
+    };
+  }
+
+  function laser(x1, y1, x2, y2, period = 3.0, activeDur = 1.05, phase = 0.0) {
+    return {
+      type: "laser",
+      x1: x1 * TS + 16,
+      y1: y1 * TS + 16,
+      x2: x2 * TS + 16,
+      y2: y2 * TS + 16,
+      period,
+      activeDur,
+      phase,
+      state: "idle",
+      warn: 0,
+    };
+  }
+
+  function wisps(cx, cy, radiusTiles = 2.0, count = 3, speed = 1.8, phase = 0.0) {
+    return {
+      type: "wisps",
+      cx: cx * TS + 16,
+      cy: cy * TS + 16,
+      radius: radiusTiles * TS,
+      count,
+      speed,
+      phase,
+      ang: phase,
+    };
+  }
+
+  function crusher(x, y0, y1, wTiles = 2, period = 2.5, phase = 0.0) {
+    return {
+      type: "crusher",
+      x: x * TS,
+      y0: y0 * TS,
+      y1: y1 * TS,
+      y: y0 * TS,
+      dy: 0,
+      w: wTiles * TS,
+      h: TS,
+      period,
+      phase,
+      warn: 0,
+      slammed: false,
+    };
+  }
+
+  function updraft(x, y, hTiles = 8.0, wTiles = 2) {
+    return {
+      type: "updraft",
+      x: x * TS,
+      y: (y + 1) * TS,
+      w: wTiles * TS,
+      h: hTiles * TS,
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // 4 Main Campaign Levels (Easy -> Hardest) + Level 5 Boss Fight
+  // --------------------------------------------------------------------------
+  function makeMainLevel(i) {
+    const builders = [mainLvl1, mainLvl2, mainLvl3, mainLvl4];
+    return (builders[i] || mainLvl1)();
+  }
+
+  function mainLvl1() {
+    const g = blankGrid();
+    // Bottom tier (Left -> Right)
+    rectTile(g, "#", 0, 20, 12, 2);
+    rectTile(g, "~", 12, 21, 3, 1);
+    rectTile(g, "#", 15, 20, 12, 2);
+    rectTile(g, "~", 27, 21, 3, 1);
+    rectTile(g, "#", 30, 20, 10, 2);
+    rectTile(g, "=", 36, 19);
+    // Mid tier (Right -> Left)
+    rectTile(g, "#", 30, 14, 6, 1);
+    rectTile(g, "#", 23, 14, 5, 1);
+    rectTile(g, "#", 16, 14, 5, 1);
+    rectTile(g, "C", 18, 13);
+    rectTile(g, "#", 9, 14, 5, 1);
+    rectTile(g, "#", 2, 14, 5, 1);
+    // Top tier (Left -> Right)
+    rectTile(g, "#", 7, 7, 6, 1);
+    rectTile(g, "f", 15, 7, 2, 1);
+    rectTile(g, "f", 19, 7, 2, 1);
+    rectTile(g, "#", 33, 7, 6, 1);
+    rectTile(g, "E", 36, 6);
+    return {
+      name: "Twilight Courtyard",
+      sub: "Trial 1 (Easy): ascend the three tiers of the outer keep",
+      palette: 3,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        pendulum(20.5, 14.5, 4.1, 42, 1.55, 0.0),
+        geyser(25, 13, 3.4, 3.8, 1.1, 0.2),
+        wisps(11, 11, 1.8, 2, 1.35, 0.0),
+        updraft(3, 13, 8.2, 2),
+        mPlat(23, 7, 29, 7, 3, 75),
+      ],
+      tips: ["Watch the swinging mace, flame vents & wind updrafts — light the Checkpoint brazier!"],
+    };
+  }
+
+  function mainLvl2() {
+    const g = blankGrid();
+    // Bottom tier
+    rectTile(g, "#", 0, 20, 8, 2);
+    rectTile(g, "~", 8, 21, 24, 1);
+    rectTile(g, "#", 9, 19, 5, 1);
+    rectTile(g, "#", 25, 19, 5, 1);
+    rectTile(g, "#", 32, 20, 8, 2);
+    rectTile(g, "=", 36, 19);
+    // Mid tier
+    rectTile(g, "#", 30, 14, 6, 1);
+    rectTile(g, "f", 26, 14, 2, 1);
+    rectTile(g, "#", 22, 14, 3, 1);
+    rectTile(g, "#", 15, 14, 5, 1);
+    rectTile(g, "C", 17, 13);
+    rectTile(g, "#", 9, 14, 4, 1);
+    rectTile(g, "#", 2, 14, 5, 1);
+    // Top tier
+    rectTile(g, "#", 7, 7, 6, 1);
+    rectTile(g, "#", 15, 7, 5, 1);
+    rectTile(g, "f", 22, 7, 2, 1);
+    rectTile(g, "#", 26, 7, 5, 1);
+    rectTile(g, "#", 33, 7, 6, 1);
+    rectTile(g, "E", 36, 6);
+    return {
+      name: "The Magma Foundry",
+      sub: "Trial 2 (Medium): cross the molten vents & arcane beams",
+      palette: 4,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        geyser(11, 18, 3.5, 3.2, 1.1, 0.2),
+        mPlat(15, 18, 21, 18, 3, 85),
+        pendulum(18.5, 11.5, 4.2, 44, 2.0, 0.4),
+        geyser(27, 18, 3.5, 3.2, 1.1, 1.6),
+        wisps(23, 11, 2.0, 3, 1.75, 0.0),
+        laser(10.5, 8, 10.5, 13, 3.1, 1.05, 0.5),
+        updraft(3, 13, 8.4, 2),
+        geyser(17, 6, 3.2, 3.0, 1.05, 0.8),
+        pendulum(28, 1.2, 4.0, 42, 2.1, 1.1),
+      ],
+      tips: [],
+    };
+  }
+
+  function mainLvl3() {
+    const g = blankGrid();
+    // Bottom tier
+    rectTile(g, "#", 0, 20, 15, 2);
+    rectTile(g, "~", 15, 21, 17, 1);
+    rectTile(g, "#", 17, 19, 4, 1);
+    rectTile(g, "f", 23, 18, 2, 1);
+    rectTile(g, "#", 27, 19, 4, 1);
+    rectTile(g, "#", 32, 20, 8, 2);
+    rectTile(g, "=", 36, 19);
+    // Mid tier
+    rectTile(g, "#", 31, 13, 5, 1);
+    rectTile(g, "f", 26, 13, 3, 1);
+    rectTile(g, "#", 17, 13, 6, 1);
+    rectTile(g, "C", 19, 12);
+    rectTile(g, "#", 9, 13, 6, 1);
+    rectTile(g, "#", 2, 13, 4, 1);
+    // Top tier
+    rectTile(g, "#", 10, 7, 5, 1);
+    rectTile(g, "#", 29, 7, 4, 1);
+    rectTile(g, "#", 35, 7, 4, 1);
+    rectTile(g, "E", 37, 6);
+    return {
+      name: "The Astral Bastion",
+      sub: "Trial 3 (Hard): survive the rune crushers & laser lattice",
+      palette: 5,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        crusher(7, 14, 19, 2, 2.6, 0.0),
+        crusher(11, 14, 19, 2, 2.6, 1.3),
+        laser(18.5, 13, 18.5, 18, 2.8, 1.05, 0.4),
+        wisps(28.5, 16, 2.0, 3, 2.15, 0.2),
+        pendulum(27, 7, 4.2, 46, 2.35, 0.0),
+        crusher(11, 8, 12, 2, 2.4, 0.5),
+        geyser(13, 12, 3.2, 2.8, 1.0, 1.4),
+        mPlat(6, 13, 6, 7, 3, 95),
+        mPlat(16, 7, 25, 7, 3, 105),
+        laser(19.5, 1, 19.5, 6.5, 2.6, 1.0, 0.0),
+        laser(23.5, 1, 23.5, 6.5, 2.6, 1.0, 1.3),
+        pendulum(30.5, 1.2, 4.0, 45, 2.45, 0.8),
+      ],
+      tips: [],
+    };
+  }
+
+  function mainLvl4() {
+    const g = blankGrid();
+    // Bottom tier
+    rectTile(g, "#", 0, 20, 8, 2);
+    rectTile(g, "~", 8, 21, 25, 1);
+    rectTile(g, "#", 9, 19, 4, 1);
+    rectTile(g, "f", 15, 18, 2, 1);
+    rectTile(g, "#", 19, 19, 5, 1);
+    rectTile(g, "f", 26, 18, 2, 1);
+    rectTile(g, "#", 30, 19, 3, 1);
+    rectTile(g, "#", 33, 20, 7, 2);
+    rectTile(g, "=", 36, 19);
+    // Mid tier
+    rectTile(g, "#", 31, 13, 5, 1);
+    rectTile(g, "#", 16, 13, 6, 1);
+    rectTile(g, "C", 19, 12);
+    rectTile(g, "f", 12, 13, 2, 1);
+    rectTile(g, "#", 7, 13, 4, 1);
+    rectTile(g, "#", 2, 13, 4, 1);
+    // Top tier
+    rectTile(g, "#", 6, 6, 5, 1);
+    rectTile(g, "f", 13, 6, 2, 1);
+    rectTile(g, "#", 17, 7, 5, 1);
+    rectTile(g, "f", 24, 6, 2, 1);
+    rectTile(g, "#", 28, 6, 5, 1);
+    rectTile(g, "#", 35, 6, 4, 1);
+    rectTile(g, "E", 37, 5);
+    return {
+      name: "The Abyssal Gauntlet",
+      sub: "Trial 4 (Hardest): the final crucible before the Sovereign",
+      palette: 6,
+      grid: g,
+      start: { x: 2, y: 19 },
+      entities: [
+        geyser(10, 18, 4.0, 2.6, 1.0, 0.0),
+        crusher(20, 13, 18, 2, 2.1, 0.4),
+        wisps(26.5, 15.5, 2.1, 4, 2.45, 0.0),
+        mPlat(23, 13, 28, 13, 3, 110),
+        laser(26.5, 7, 26.5, 12.5, 2.4, 1.0, 0.2),
+        pendulum(12.5, 7, 4.2, 48, 2.65, 0.0),
+        pendulum(8.5, 7, 4.2, 48, 2.65, Math.PI),
+        updraft(3, 12, 8.2, 2),
+        geyser(8, 5, 3.4, 2.5, 0.95, 0.8),
+        crusher(18, 1, 6, 2, 2.0, 0.9),
+        wisps(30, 3.5, 2.0, 4, -2.55, 0.0),
+        laser(24, 5, 32, 5, 2.8, 1.0, 0.0),
+      ],
+      tips: ["Hardest Trial! Conquer the Abyssal Gauntlet to face Lord Malakor!"],
     };
   }
 
@@ -1598,7 +1900,7 @@
   // UI & Overlay Helpers
   // --------------------------------------------------------------------------
   function isAnyModalOpen() {
-    return lockShown || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || musicModalOpen || controlsModalOpen || timerModalOpen || shiftModalOpen || tuningOverlay !== null;
+    return lockShown || isPaused || playPassOpen || orderModalOpen || settingsModalOpen || musicModalOpen || controlsModalOpen || timerModalOpen || livesModalOpen || shiftModalOpen || tuningOverlay !== null;
   }
 
   function isDefaultOrder() {
@@ -1615,6 +1917,10 @@
     return s.length > 28 ? `${arr.length} levels (${arr[0] + 1}→...→${arr[arr.length - 1] + 1})` : s;
   }
 
+  function formatLivesText(n) {
+    return n === 0 ? "Unlimited" : String(n);
+  }
+
   function syncMenuChrome() {
     const showMenu = state === State.TITLE && !isAnyModalOpen();
     mainMenu.classList.toggle("active", showMenu);
@@ -1623,9 +1929,10 @@
     pauseBtn.classList.toggle("visible", inGame && !isLocked);
 
     menuOrderSummary.textContent = formatOrderShort(levelOrder);
+    menuLivesSummary.textContent = formatLivesText(maxLives);
     menuCloakSummary.textContent = CLOAK_THEMES[cloakIdx].name;
     menuClearsSummary.textContent = String(totalClears);
-    menuTimeSummary.textContent = fmtTime(Math.ceil(Math.max(0.0, TIME_LIMIT - limitTime)));
+    menuTimeSummary.textContent = timerDisabled ? "No Timer" : fmtTime(Math.ceil(Math.max(0.0, TIME_LIMIT - limitTime)));
 
     settingsOrderSub.textContent = formatOrderShort(levelOrder);
     settingsCloakSub.textContent = CLOAK_THEMES[cloakIdx].name;
@@ -1633,14 +1940,18 @@
   }
 
   // --------------------------------------------------------------------------
-  // Level loading & Custom Level Order
+  // Level loading & Campaign / Extra Levels Flow
   // --------------------------------------------------------------------------
   function loadLevel(i, keepStats = false) {
     levelIdx = i;
-    level = makeLevel(i);
+    if (i === -1) level = makeLevel(-1);
+    else if (runMode === "main") level = makeMainLevel(i);
+    else level = makeLevel(i);
     if (!keepStats) {
       bannerT = 2.4;
       levelTime = 0.0;
+      checkpoint = null;
+      checkpointToastT = 0.0;
     }
     grid = level.grid;
     for (let y = 0; y < ROWS; y++) {
@@ -1668,7 +1979,8 @@
       ents.push({ ...e });
     }
 
-    pos = { x: startCell.x * TS + TS / 2.0, y: (startCell.y + 1) * TS };
+    const spawnCell = keepStats && checkpoint ? checkpoint : startCell;
+    pos = { x: spawnCell.x * TS + TS / 2.0, y: (spawnCell.y + 1) * TS };
     vel = { x: 0, y: 0 };
   }
 
@@ -1685,43 +1997,68 @@
     syncMenuChrome();
   }
 
-  function startRunFromOrder() {
-    // A new run always begins the selected level soundtrack at its saved start point.
+  function resetRunState() {
     stopCustomMusic();
     customMusicLastGroup = null;
     customMusicSessionActive = true;
-    // fresh session timer every time a run starts from the main menu
-    if (!isLocked) {
+    if (!timerDisabled && !isLocked) {
       limitTime = 0.0;
       saveSessionTime();
     }
     deaths = 0;
+    livesLeft = maxLives;
     totalTime = 0.0;
-    orderPos = 0;
+    checkpoint = null;
+    checkpointToastT = 0.0;
     rescued = false;
     boss = null;
-    startScene(INTRO, () => {
-      loadLevel(levelOrder[0]);
-      beginPlay();
-    });
+  }
+
+  function startMainRun() {
+    runMode = "main";
+    mainIdx = 0;
+    resetRunState();
+    loadLevel(0);
+    beginPlay();
+  }
+
+  function startRunFromOrder() {
+    runMode = "extra";
+    orderPos = 0;
+    resetRunState();
+    loadLevel(levelOrder[0]);
+    beginPlay();
+  }
+
+  function completeRun() {
+    state = State.END;
+    stateT = 0.0;
+    totalClears += 1;
+    localStorage.setItem(STORAGE_CLEARS_KEY, String(totalClears));
+    playSfx("win");
+    syncMenuChrome();
   }
 
   function nextLevel() {
-    if (levelIdx === -1) openEditor();
-    else if (levelIdx === 9) startBoss(1);
-    else if (levelIdx === LEVEL_COUNT - 1) startBoss(2);
-    else advanceOrder();
+    if (levelIdx === -1) {
+      openEditor();
+    } else if (runMode === "main") {
+      mainIdx += 1;
+      if (mainIdx === MAIN_LEVEL_COUNT - 1) startBoss(1);
+      else if (mainIdx >= MAIN_LEVEL_COUNT) completeRun();
+      else {
+        loadLevel(mainIdx);
+        beginPlay();
+      }
+    } else {
+      advanceOrder();
+    }
   }
 
   function advanceOrder() {
     orderPos += 1;
     if (orderPos >= levelOrder.length) {
-      state = State.END;
-      stateT = 0.0;
-      totalClears += 1;
-      localStorage.setItem(STORAGE_CLEARS_KEY, String(totalClears));
-      playSfx("win");
-      syncMenuChrome();
+      completeRun();
     } else {
       loadLevel(levelOrder[orderPos]);
       beginPlay();
@@ -1729,13 +2066,14 @@
   }
 
   // --------------------------------------------------------------------------
-  // Play Flow: Play -> Passcode (0000) -> Level Order (saved) -> Start
+  // Play Flow: Play -> Passcode (0000) -> 5 Main Levels | Extra Levels -> 20 Levels
   // --------------------------------------------------------------------------
-  function openPlayPassGate() {
-    if (isLocked) {
+  function openPlayPassGate(target = "main") {
+    if (!timerDisabled && isLocked) {
       showLock();
       return;
     }
+    playPassTarget = target;
     playPassOpen = true;
     keys.clear();
     playPassError.textContent = "";
@@ -1753,8 +2091,10 @@
 
   function submitPlayPasscode() {
     if (playPassInput.value.trim() === PLAY_PASSCODE) {
+      const target = playPassTarget;
       closePlayPassGate();
-      openOrderModal("play");
+      if (target === "extra") openOrderModal("play");
+      else startMainRun();
     } else {
       playPassError.textContent = "Incorrect passcode.";
       playPassInput.value = "";
@@ -1764,8 +2104,13 @@
 
   playBtn.addEventListener("click", () => {
     ensureAudio();
-    openPlayPassGate();
+    openPlayPassGate("main");
     playBtn.blur();
+  });
+  extraLevelsBtn.addEventListener("click", () => {
+    ensureAudio();
+    openPlayPassGate("extra");
+    extraLevelsBtn.blur();
   });
   playPassCancel.addEventListener("click", closePlayPassGate);
   playPassSubmit.addEventListener("click", submitPlayPasscode);
@@ -1950,16 +2295,19 @@
   controlsCloseBtn.addEventListener("click", closeControls);
 
   // --------------------------------------------------------------------------
-  // Timer Changer (main menu)
+  // Timer Changer & Lives Selector (main menu)
   // --------------------------------------------------------------------------
   function refreshTimerModal() {
-    timerValue.textContent = fmtTime(TIME_LIMIT);
+    timerValue.textContent = timerDisabled ? "NO TIMER" : fmtTime(TIME_LIMIT);
+    timerOffBtn.classList.toggle("primary", timerDisabled);
   }
   function setTimeLimit(minutes) {
-    if (isLocked) {
+    if (isLocked && !timerDisabled) {
       timerMsg.textContent = "Game is locked. Unlock it first to change the timer.";
       return;
     }
+    timerDisabled = false;
+    localStorage.setItem(STORAGE_TIMER_OFF_KEY, "0");
     const mins = clamp(Math.round(minutes), 1, 240);
     TIME_LIMIT = mins * 60.0;
     localStorage.setItem(STORAGE_TLIMIT_KEY, String(TIME_LIMIT));
@@ -1968,6 +2316,19 @@
       limitTime = 0.0;
       saveSessionTime();
     }
+    timerMsg.textContent = "";
+    refreshTimerModal();
+    syncMenuChrome();
+  }
+  function disableTimer() {
+    if (isLocked) {
+      timerMsg.textContent = "Game is locked. Unlock it first to turn off the timer.";
+      return;
+    }
+    timerDisabled = true;
+    localStorage.setItem(STORAGE_TIMER_OFF_KEY, "1");
+    limitTime = 0.0;
+    saveSessionTime();
     timerMsg.textContent = "";
     refreshTimerModal();
     syncMenuChrome();
@@ -1992,20 +2353,61 @@
   document.getElementById("timer-done").addEventListener("click", closeTimerModal);
   document.getElementById("timer-minus").addEventListener("click", () => setTimeLimit(TIME_LIMIT / 60 - 1));
   document.getElementById("timer-plus").addEventListener("click", () => setTimeLimit(TIME_LIMIT / 60 + 1));
+  timerOffBtn.addEventListener("click", disableTimer);
   document.querySelectorAll(".timer-preset").forEach((b) => {
     b.addEventListener("click", () => setTimeLimit(Number(b.dataset.min)));
+  });
+
+  function refreshLivesModal() {
+    livesValue.textContent = maxLives === 0 ? "UNLIMITED" : String(maxLives);
+  }
+  function setMaxLives(n) {
+    maxLives = clamp(Math.round(n), 0, 99);
+    localStorage.setItem(STORAGE_LIVES_KEY, String(maxLives));
+    refreshLivesModal();
+    syncMenuChrome();
+  }
+  function openLivesModal() {
+    livesModalOpen = true;
+    refreshLivesModal();
+    livesOverlay.classList.add("active");
+    syncMenuChrome();
+  }
+  function closeLivesModal() {
+    livesModalOpen = false;
+    livesOverlay.classList.remove("active");
+    syncMenuChrome();
+  }
+  livesOpenBtn.addEventListener("click", () => {
+    ensureAudio();
+    openLivesModal();
+    livesOpenBtn.blur();
+  });
+  livesDoneBtn.addEventListener("click", closeLivesModal);
+  livesMinusBtn.addEventListener("click", () => setMaxLives(maxLives <= 1 ? 1 : maxLives - 1));
+  livesPlusBtn.addEventListener("click", () => setMaxLives(maxLives === 0 ? 1 : maxLives + 1));
+  document.querySelectorAll(".lives-preset").forEach((b) => {
+    b.addEventListener("click", () => setMaxLives(Number(b.dataset.lives)));
   });
 
   // --------------------------------------------------------------------------
   // Level Shifter (press N while playing): jump back / forward in level order
   // --------------------------------------------------------------------------
   function refreshShiftModal() {
-    const lv = levelOrder[shiftPos];
-    shiftCurrent.textContent = `Level ${lv + 1}  (${shiftPos + 1} of ${levelOrder.length})`;
+    if (runMode === "main") {
+      shiftCurrent.textContent = shiftPos === MAIN_LEVEL_COUNT - 1
+        ? `Level 5: Boss Fight (5 of 5)`
+        : `Main Level ${shiftPos + 1} (of 5)`;
+    } else {
+      const lv = levelOrder[shiftPos];
+      shiftCurrent.textContent = `Extra Level ${lv + 1}  (${shiftPos + 1} of ${levelOrder.length})`;
+    }
   }
   function openShiftModal() {
     if (isLocked || levelIdx === -1) return;
-    shiftPos = clamp(orderPos, 0, levelOrder.length - 1);
+    shiftPos = runMode === "main"
+      ? clamp(mainIdx, 0, MAIN_LEVEL_COUNT - 1)
+      : clamp(orderPos, 0, levelOrder.length - 1);
     shiftModalOpen = true;
     keys.clear();
     refreshShiftModal();
@@ -2019,12 +2421,24 @@
     syncMenuChrome();
   }
   function shiftBy(d) {
-    shiftPos = clamp(shiftPos + d, 0, levelOrder.length - 1);
+    const maxIdx = runMode === "main" ? MAIN_LEVEL_COUNT - 1 : levelOrder.length - 1;
+    shiftPos = clamp(shiftPos + d, 0, maxIdx);
     refreshShiftModal();
   }
   function shiftGo() {
     const target = shiftPos;
     closeShiftModal();
+    if (runMode === "main") {
+      mainIdx = target;
+      boss = null;
+      if (mainIdx === MAIN_LEVEL_COUNT - 1) {
+        startBoss(1);
+      } else {
+        loadLevel(mainIdx);
+        beginPlay();
+      }
+      return;
+    }
     if (target === orderPos && state === State.PLAY) return;
     orderPos = target;
     boss = null;
@@ -2137,7 +2551,7 @@
     isPaused = false;
     pauseOverlay.classList.remove("active");
     if (state === State.BOSS) {
-      startBoss(boss.num);
+      startBoss();
     } else {
       loadLevel(levelIdx, true);
       beginPlay();
@@ -2154,6 +2568,7 @@
   // Session Limit Lock & Passcode Unlock
   // --------------------------------------------------------------------------
   function lockGame() {
+    if (timerDisabled) return;
     isLocked = true;
     isPaused = false;
     limitTime = TIME_LIMIT;
@@ -2164,6 +2579,7 @@
     if (settingsModalOpen) closeSettings();
     if (controlsModalOpen) closeControls();
     if (timerModalOpen) closeTimerModal();
+    if (livesModalOpen) closeLivesModal();
     if (shiftModalOpen) closeShiftModal();
     closeTuning();
     localStorage.setItem(STORAGE_TIME_KEY, String(limitTime));
@@ -2863,26 +3279,16 @@
   }
 
   // --------------------------------------------------------------------------
-  // Story: opening, two devil boss fights, ending
+  // Level 5 Boss Fight: Lord Malakor, The Infernal Sovereign
   // --------------------------------------------------------------------------
   const FLOOR_Y = 20 * TS;
   const BOSS_X = 1090;
-  const BROTHER_THEME = CLOAK_THEMES.length > 1 ? 1 : 0;
   let boss = null;
   let scene = null;
   let rescued = false;
 
-  document.querySelector(".menu-logo p").textContent = "Rescue your brother from the Devil";
+  document.querySelector(".menu-logo p").textContent = "5 Epic Trials & The Infernal Sovereign";
 
-  function brotherTheme() {
-    return CLOAK_THEMES[cloakIdx === BROTHER_THEME ? 2 : BROTHER_THEME];
-  }
-
-  function hero(x, y, size, face, walking, theme) {
-    drawHero({ x, y }, { x: size, y: size }, face, clock * 11.0, walking, false, 0, theme);
-  }
-
-  // Small drawing helpers for the boss art
   function poly(pts, fill) {
     ctx.beginPath();
     for (const p of pts) ctx.lineTo(p[0], p[1]);
@@ -2902,242 +3308,12 @@
     g.addColorStop(1, `rgba(${rgb},0)`);
     disc(x, y, r, g);
   }
-  function limb(pts, w, col) {
-    ctx.lineCap = ctx.lineJoin = "round";
-    for (const [width, c] of [[w + 4, "#25040c"], [w, col]]) {
-      ctx.beginPath();
-      for (const p of pts) ctx.lineTo(p[0], p[1]);
-      ctx.lineWidth = width;
-      ctx.strokeStyle = c;
-      ctx.stroke();
-    }
-  }
 
-  function drawDevil(x, y, size, opts = {}) {
-    const dead = !!opts.dead;
-    const rage = !!opts.rage;
-    const wind = opts.wind || 0;     // 0..1 while charging a throw
-    const recoil = opts.recoil || 0; // 1..0 just after a throw
-    const breathe = dead ? 0 : Math.sin(clock * 2.6) * 2;
-    const flap = dead ? 0.35 : Math.sin(clock * 4.5) * 0.22 - wind * 0.25;
-    ctx.save();
-    ctx.translate(x, y);
-    if (dead) {
-      ctx.translate(0, -26 * size);
-      ctx.rotate(Math.PI / 2);
-    }
-    ctx.scale(size, size);
-    if (!dead) glow(0, -75, 105 + Math.sin(clock * 5) * 6, rage ? "255,90,20" : "220,30,90", 0.35);
-
-    // wings with bone ribs
-    for (const side of [-1, 1]) {
-      ctx.save();
-      ctx.translate(side * 18, -72 + breathe);
-      ctx.scale(side, 1);
-      ctx.rotate(flap);
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.quadraticCurveTo(25, -55, 82, -48);
-      ctx.quadraticCurveTo(62, -28, 74, 4);
-      ctx.quadraticCurveTo(52, -6, 48, 28);
-      ctx.quadraticCurveTo(32, 8, 20, 34);
-      ctx.lineTo(0, 18);
-      ctx.closePath();
-      ctx.fillStyle = rage ? "#6b1410" : "#3d0a24";
-      ctx.fill();
-      ctx.strokeStyle = "#a8263f";
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      for (const [ex, ey] of [[74, 4], [48, 28], [20, 34]]) {
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.quadraticCurveTo(28, -34, ex, ey);
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    // swishing tail
-    const sw = dead ? 0 : Math.sin(clock * 3) * 12;
-    ctx.beginPath();
-    ctx.moveTo(10, -28);
-    ctx.bezierCurveTo(45, -5, 62, -20 + sw, 55, -48 + sw);
-    ctx.strokeStyle = "#8f1024";
-    ctx.lineWidth = 6;
-    ctx.lineCap = "round";
-    ctx.stroke();
-    poly([[55, -66 + sw], [66, -46 + sw], [55, -51 + sw], [45, -45 + sw]], "#e0314a");
-
-    // legs and hooves
-    for (const side of [-1, 1]) {
-      limb([[side * 11, -30], [side * 20, -16], [side * 15, -5]], 11, "#8f1024");
-      poly([[side * 7, -9], [side * 24, -9], [side * 27, 0], [side * 6, 0]], "#1b0308");
-    }
-
-    ctx.save();
-    ctx.translate(recoil * -6, breathe);
-    // back arm
-    limb([[23, -68], [40, -52], [34, -34 + wind * -8]], 11, "#9c1228");
-    // torso, muscles, belt
-    const body = ctx.createLinearGradient(-30, -80, 30, -25);
-    body.addColorStop(0, "#ef3b4f");
-    body.addColorStop(1, "#7a0c20");
-    poly([[-32, -77], [32, -77], [19, -28], [-19, -28]], body);
-    ctx.strokeStyle = "#5e0818";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-18, -62);
-    ctx.quadraticCurveTo(-8, -54, 0, -62);
-    ctx.quadraticCurveTo(8, -54, 18, -62);
-    ctx.moveTo(0, -62);
-    ctx.lineTo(0, -38);
-    ctx.stroke();
-    poly([[-21, -36], [21, -36], [14, -16], [0, -26], [-14, -16]], "#24101f");
-    disc(0, -33, 5, "#ffc94a");
-
-    // throwing arm: raises while charging, snaps forward on release
-    const hx = -37 + wind * 4 + recoil * -20;
-    const hy = -40 - wind * 49 - recoil * 30;
-    limb([[-24, -68], [-45, -62 - wind * 12], [hx, hy]], 12, "#c91d36");
-    disc(hx, hy, 8, "#e0314a");
-    if (wind > 0) {
-      glow(hx, hy, 14 + wind * 26, "255,150,30", 0.9);
-      for (let i = 0; i < 5; i++) {
-        const a = clock * 9 + i * 1.26;
-        const d = 30 - wind * 18;
-        disc(hx + Math.cos(a) * d, hy + Math.sin(a) * d, 2.5, "#ffe06b");
-      }
-    }
-
-    // head
-    ctx.save();
-    ctx.translate(-recoil * 4, -98);
-    ctx.rotate(dead ? 0 : Math.sin(clock * 2) * 0.04 - recoil * 0.15);
-    for (const side of [-1, 1]) {
-      ctx.beginPath();
-      ctx.moveTo(side * 9, -20);
-      ctx.bezierCurveTo(side * 40, -22, side * 45, -40, side * 33, -58);
-      ctx.bezierCurveTo(side * 31, -38, side * 24, -34, side * 21, -12);
-      ctx.fillStyle = "#f2e3c2";
-      ctx.fill();
-      ctx.strokeStyle = "#8a6a45";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      poly([[side * 22, -8], [side * 42, -16], [side * 25, 7]], "#b3162b");
-    }
-    poly([[-26, -10], [-16, -25], [16, -25], [26, -10], [19, 15], [0, 29], [-19, 15]], "#d6213b");
-    poly([[-7, 22], [7, 22], [0, 40]], "#1b0308"); // beard
-    if (dead) {
-      ctx.strokeStyle = "#1b0308";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      for (const ex of [-11, 11]) {
-        ctx.moveTo(ex - 5, -9);
-        ctx.lineTo(ex + 5, 1);
-        ctx.moveTo(ex + 5, -9);
-        ctx.lineTo(ex - 5, 1);
-      }
-      ctx.stroke();
-    } else {
-      const blink = clock % 3.4 < 0.12;
-      for (const side of [-1, 1]) {
-        glow(side * 11, -3, 13, "255,200,40", 0.7);
-        poly([[side * 4, -2], [side * 19, -10], [side * 16, blink ? -8 : 2]], "#ffe45c");
-      }
-    }
-    poly([[-21, -14], [-3, -6], [-4, -2], [-21, -10]], "#4a0612");
-    poly([[21, -14], [3, -6], [4, -2], [21, -10]], "#4a0612");
-    const open = dead ? 3 : 4 + wind * 4 + recoil * 8;
-    poly([[-14, 9], [14, 9], [8, 10 + open], [-8, 10 + open]], "#1b0308");
-    for (const fx of [-10, 6]) poly([[fx, 9], [fx + 4, 9], [fx + 2, 15]], "#fff4dc");
-    ctx.restore();
-    ctx.restore();
-    ctx.restore();
-  }
-
-  function drawFireball(s) {
-    const r = s.r;
-    ctx.save();
-    ctx.translate(s.x, s.y);
-    ctx.globalCompositeOperation = "lighter";
-    glow(0, 0, r * 3, "255,90,10", 0.55);
-    // flickering flame tail
-    for (const [len, wid, col] of [[5.2, 1.15, "rgba(200,30,10,0.6)"], [3.8, 0.9, "rgba(255,100,10,0.75)"], [2.4, 0.6, "rgba(255,200,50,0.85)"]]) {
-      const f = Math.sin(clock * 23 + len * 7) * r * 0.45;
-      ctx.beginPath();
-      ctx.moveTo(0, -r * wid);
-      ctx.quadraticCurveTo(r * len * 0.5, -r * wid - f, r * len + f, f * 0.5);
-      ctx.quadraticCurveTo(r * len * 0.5, r * wid - f, 0, r * wid);
-      ctx.fillStyle = col;
-      ctx.fill();
-    }
-    // sparks streaming behind
-    for (let i = 0; i < 8; i++) {
-      const k = (clock * 2.4 + i / 8) % 1;
-      disc(r + k * r * 6, Math.sin(i * 4.7 + k * 6) * r * (0.4 + k), 3.5 * (1 - k), "#ffb52e");
-    }
-    disc(0, 0, r * (1 + Math.sin(clock * 28) * 0.07), "#ff6a1a");
-    glow(-3, 0, r, "255,245,180", 1);
-    disc(-4, 0, r * 0.4, "#fff6c8");
-    ctx.restore();
-  }
-
-  function drawRock(s) {
-    const r = s.r;
-    const grounded = s.y >= FLOOR_Y - r - 1;
-    ctx.save();
-    ctx.fillStyle = "rgba(0,0,0,0.35)";
-    ctx.beginPath();
-    ctx.ellipse(s.x, FLOOR_Y, r * 1.1, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    if (grounded) { // dust kicked up while rolling
-      for (let i = 0; i < 6; i++) {
-        const k = (clock * 2 + i / 6) % 1;
-        disc(s.x + r * 0.6 + k * 55, FLOOR_Y - 4 - k * (10 + (i % 3) * 7), 3 + k * 7, `rgba(190,165,180,${0.45 * (1 - k)})`);
-      }
-    }
-    ctx.translate(s.x, s.y);
-    ctx.rotate(-s.spin);
-    const pts = [1.08, 0.9, 1.05, 0.86, 1.1, 0.93, 1.02, 0.88, 1.0].map((m, i, a) => {
-      const t = (i / a.length) * Math.PI * 2;
-      return [Math.cos(t) * r * m, Math.sin(t) * r * m];
-    });
-    const g = ctx.createRadialGradient(-r * 0.4, -r * 0.4, 1, 0, 0, r * 1.3);
-    g.addColorStop(0, "#b9adc2");
-    g.addColorStop(0.55, "#6f6479");
-    g.addColorStop(1, "#332b3d");
-    poly(pts, g);
-    ctx.strokeStyle = "#1d1724";
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-    // glowing lava cracks
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.8, -r * 0.2);
-    ctx.lineTo(-r * 0.2, 0);
-    ctx.lineTo(r * 0.1, -r * 0.45);
-    ctx.lineTo(r * 0.6, -r * 0.55);
-    ctx.moveTo(-r * 0.2, 0);
-    ctx.lineTo(r * 0.15, r * 0.4);
-    ctx.lineTo(0, r * 0.8);
-    ctx.strokeStyle = `rgba(255,120,30,${0.75 + Math.sin(clock * 10) * 0.25})`;
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-    disc(r * 0.42, r * 0.28, r * 0.16, "#3d3447");
-    ctx.restore();
-  }
-
-  function drawFloor() {
-    ctx.drawImage(blockLayer, 0, 0);
-  }
-
-  // ---- Boss fights ----------------------------------------------------------
-  function startBoss(num) {
-    const final = num === 2;
+  function startBoss() {
     level = {
-      name: final ? "The Devil's Last Stand" : "The Devil's Throne",
-      sub: "",
-      palette: final ? 1 : 0,
+      name: "The Infernal Sovereign",
+      sub: "Level 5: Final Boss",
+      palette: 6,
       tips: [],
       entities: [],
     };
@@ -3146,27 +3322,51 @@
     rectTile(grid, "#", 0, 0, 1, ROWS);
     rectTile(grid, "#", COLS - 1, 0, 1, ROWS);
     rectTile(grid, "#", 0, 0, COLS, 1);
+    // Elevated arena ledges + spring + updraft for dynamic dodging
+    rectTile(grid, "#", 4, 15, 5, 1);
+    rectTile(grid, "#", 13, 12, 6, 1);
+    rectTile(grid, "=", 2, 19);
+
     crumbles.clear();
     springAnim.clear();
-    ents = [];
+    ents = [
+      updraft(10, 19, 7.8, 2),
+      mPlat(21, 14, 25, 14, 3, 72),
+    ];
     parts = [];
     standingPlat = null;
     blocksDirty = true;
-    pos = { x: 220, y: FLOOR_Y };
+    pos = { x: 180, y: FLOOR_Y };
     vel = { x: 0, y: 0 };
 
     boss = {
-      num,
-      total: final ? 18 : 12,
-      dodged: 0,
-      hearts: 3,
-      shots: [],
-      wait: 2.2,
-      hurt: 0,
-      lastArrival: 0,
-      time: 0,
+      hp: 8,
+      maxHp: 8,
+      phase: 1,
+      x: BOSS_X,
+      y: 120,
+      targetY: FLOOR_Y - 14,
+      anim: "intro", // "intro" | "hover" | "windup" | "attack" | "enrage" | "defeat"
+      animT: 0,
+      introT: 0,
+      enrageT: 0,
       endT: -1,
-      threwAt: -9,
+      hurtFlash: 0,
+      playerInvuln: 0,
+      attackCd: 1.4,
+      attackType: null,
+      attackIdx: 0,
+      windupDur: 0.8,
+      recoil: 0,
+      beam: null,
+      waves: [],
+      meteors: [],
+      orbs: [],
+      bolts: [],
+      sigil: null,
+      sigilCd: 1.0,
+      lastSigilSpot: -1,
+      time: 0,
     };
     state = State.BOSS;
     stateT = 0.0;
@@ -3177,111 +3377,620 @@
     syncMenuChrome();
   }
 
-  function throwShot() {
-    const final = boss.num === 2;
-    const fire = Math.random() < 0.5;
-    const speed = fire ? (final ? 500 : 400) : (final ? 390 : 310);
-    // never let two attacks arrive too close together to jump both
-    const gap = final ? 1.0 : 1.2;
-    const arrival = boss.time + (BOSS_X - 60 - pos.x) / speed;
-    if (arrival < boss.lastArrival + gap) {
-      boss.wait = boss.lastArrival + gap - arrival;
-      return;
+  function spawnBossSigil() {
+    const spots = [
+      { x: 140, y: FLOOR_Y - 22 },
+      { x: 470, y: FLOOR_Y - 22 },
+      { x: 6 * TS + 16, y: 15 * TS - 22 },
+      { x: 16 * TS, y: 12 * TS - 22 },
+      { x: 760, y: FLOOR_Y - 22 },
+    ];
+    let idx = Math.floor(Math.random() * spots.length);
+    if (idx === boss.lastSigilSpot) idx = (idx + 1) % spots.length;
+    boss.lastSigilSpot = idx;
+    const sp = spots[idx];
+    boss.sigil = { x: sp.x, y: sp.y, t: 0 };
+    burst({ x: sp.x, y: sp.y }, 14, [[0.35, 0.95, 1.0], [1.0, 0.88, 0.4]], 130, -30, 0.5, 3.8);
+  }
+
+  function beginBossAttack() {
+    const order = ["wave", "meteors", "beam", "orbs"];
+    const type = order[boss.attackIdx % order.length];
+    boss.attackIdx += 1;
+    boss.attackType = type;
+    boss.anim = "windup";
+    boss.animT = 0;
+    const p2 = boss.phase === 2;
+    if (type === "wave") {
+      boss.windupDur = p2 ? 0.65 : 0.8;
+    } else if (type === "meteors") {
+      boss.windupDur = p2 ? 0.68 : 0.82;
+      const count = p2 ? 4 : 3;
+      const lanes = [150, 320, 500, 680, 840];
+      for (let i = lanes.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [lanes[i], lanes[j]] = [lanes[j], lanes[i]];
+      }
+      for (let i = 0; i < count; i++) {
+        boss.meteors.push({ x: lanes[i] + randRange(-24, 24), y: -40, vy: 0, warn: p2 ? 0.78 : 0.92, active: false, r: 22 });
+      }
+    } else if (type === "beam") {
+      boss.windupDur = p2 ? 0.8 : 0.95;
+      const low = Math.random() < 0.55;
+      const by = low ? FLOOR_Y - 34 : 13.5 * TS;
+      boss.beam = { y: by, warn: boss.windupDur, dur: p2 ? 0.85 : 0.75, active: false };
+    } else if (type === "orbs") {
+      boss.windupDur = p2 ? 0.58 : 0.72;
     }
-    boss.lastArrival = arrival;
-    boss.threwAt = boss.time;
-    burst({ x: BOSS_X - 60, y: FLOOR_Y - 130 }, 14, [[1, 0.5, 0.1], [1, 0.85, 0.3]], 170, 100, 0.4, 4.5);
-    const r = fire ? 14 : 18;
-    boss.shots.push({ fire, r, speed, x: BOSS_X - 60, y: FLOOR_Y - 130, spin: 0 });
-    boss.wait = (final ? 0.9 : 1.25) + Math.random() * 0.5;
     playSfx("vanish");
   }
 
+  function executeBossAttack() {
+    const p2 = boss.phase === 2;
+    boss.anim = "attack";
+    boss.animT = 0;
+    boss.recoil = 1.0;
+
+    if (boss.attackType === "wave") {
+      shake = Math.max(shake, 8);
+      burst({ x: boss.x - 45, y: FLOOR_Y - 6 }, 26, [[1, 0.35, 0.2], [1, 0.82, 0.3]], 240, 260, 0.65, 5);
+      boss.waves.push({ x: boss.x - 45, y: FLOOR_Y, speed: p2 ? 520 : 420, w: 30, h: 62 });
+      if (p2) {
+        boss.waves.push({ x: boss.x + 85, y: FLOOR_Y, speed: 520, w: 30, h: 62 });
+      }
+      playSfx("die");
+    } else if (boss.attackType === "orbs") {
+      const count = p2 ? 3 : 2;
+      for (let i = 0; i < count; i++) {
+        boss.orbs.push({
+          x: boss.x - 50,
+          y: boss.y - 105,
+          vx: -(240 + i * 95 + (p2 ? 40 : 0)),
+          vy: -220 - i * 80,
+          r: 15,
+        });
+      }
+      burst({ x: boss.x - 50, y: boss.y - 105 }, 18, [[1, 0.5, 0.15], [1, 0.88, 0.35]], 190, 120, 0.45, 4.5);
+    } else if (boss.attackType === "beam" && boss.beam) {
+      boss.beam.active = true;
+      shake = Math.max(shake, 7);
+    }
+    boss.attackCd = p2 ? 1.05 : 1.45;
+  }
+
+  function damagePlayerInBoss() {
+    if (boss.playerInvuln > 0 || boss.endT >= 0) return;
+    deaths += 1;
+    if (maxLives > 0) {
+      livesLeft = Math.max(0, livesLeft - 1);
+    }
+    boss.playerInvuln = 1.35;
+    shake = 12;
+    flash = 0.32;
+    playSfx("die");
+    burst({ x: pos.x, y: pos.y - PH * 0.5 }, 32, [[1, 0.35, 0.3], [1, 0.82, 0.3]], 260, 500, 0.7, 5);
+    if (maxLives > 0 && livesLeft <= 0) {
+      boss = null;
+      state = State.GAMEOVER;
+      stateT = 0.0;
+      syncMenuChrome();
+    }
+  }
+
   function updateBoss(dt) {
+    updateMovingEntities(dt);
+    boss.time += dt;
+    boss.hurtFlash = Math.max(0, boss.hurtFlash - dt);
+    boss.playerInvuln = Math.max(0, boss.playerInvuln - dt);
+    boss.recoil = Math.max(0, boss.recoil - dt * 2.8);
+
+    if (boss.anim === "intro") {
+      boss.introT += dt;
+      const k = clamp(boss.introT / 1.35, 0, 1);
+      const eased = 1 - Math.pow(1 - k, 3);
+      boss.y = lerp(110, FLOOR_Y - 14, eased);
+      if (k >= 1) {
+        boss.anim = "hover";
+        shake = Math.max(shake, 9);
+        burst({ x: boss.x, y: FLOOR_Y - 10 }, 36, [[1, 0.35, 0.25], [1, 0.85, 0.35]], 280, 120, 0.7, 5);
+      }
+      updatePlayer(dt);
+      pos.x = clamp(pos.x, 45, 935);
+      return;
+    }
+
     if (boss.endT >= 0) {
       boss.endT += dt;
-      if (boss.endT >= 3.6) {
-        const num = boss.num;
+      if (Math.random() < dt * 28) {
+        burst(
+          { x: boss.x + randRange(-55, 55), y: boss.y - randRange(25, 165) },
+          6,
+          [[1, 0.88, 0.35], [1, 0.42, 0.2], [0.5, 0.95, 1]],
+          220,
+          -120,
+          0.75,
+          5
+        );
+      }
+      if (boss.endT >= 2.5) {
         boss = null;
-        if (num === 1) advanceOrder();
-        else startScene(OUTRO, () => {
-          rescued = true;
-          advanceOrder();
-        });
+        completeRun();
       }
       return;
     }
 
-    boss.time += dt;
-    boss.hurt = Math.max(0, boss.hurt - dt);
     totalTime += dt;
     updatePlayer(dt);
-    pos.x = clamp(pos.x, 60, 640);
+    pos.x = clamp(pos.x, 45, 935);
 
-    boss.wait -= dt;
-    if (boss.wait <= 0 && boss.dodged + boss.shots.length < boss.total) throwShot();
+    if (boss.anim === "enrage") {
+      boss.enrageT += dt;
+      boss.y = FLOOR_Y - 26 + Math.sin(clock * 14) * 4;
+      if (boss.enrageT >= 0.95) {
+        boss.anim = "hover";
+        boss.attackCd = 0.65;
+      }
+    } else {
+      boss.x = BOSS_X + Math.sin(boss.time * 1.4) * 14;
+      const beamHover = boss.beam ? boss.beam.y + 85 : FLOOR_Y - 14 + Math.sin(boss.time * 2.4) * 10;
+      boss.y = moveToward(boss.y, beamHover, 280 * dt);
+    }
+
+    if (boss.anim === "hover") {
+      boss.attackCd -= dt;
+      if (boss.attackCd <= 0) beginBossAttack();
+    } else if (boss.anim === "windup") {
+      boss.animT += dt;
+      if (boss.animT >= boss.windupDur) executeBossAttack();
+    } else if (boss.anim === "attack") {
+      boss.animT += dt;
+      if (boss.animT >= 0.38 && !boss.beam) boss.anim = "hover";
+    }
 
     const body = { x: pos.x - PW / 2 + 3, y: pos.y - PH + 4, w: PW - 6, h: PH - 6 };
-    for (let i = boss.shots.length - 1; i >= 0; i--) {
-      const s = boss.shots[i];
-      s.x -= s.speed * dt;
-      s.y = Math.min(FLOOR_Y - s.r, s.y + 520 * dt);
-      s.spin += dt * 9;
-      if (!s.fire && !s.landed && s.y >= FLOOR_Y - s.r) {
-        s.landed = true;
-        shake = Math.max(shake, 5);
-        burst({ x: s.x, y: FLOOR_Y - 4 }, 18, [[0.65, 0.58, 0.68], [0.4, 0.34, 0.45]], 190, 500, 0.6, 6);
-      }
-      if (boss.hurt <= 0 && circleHitsRect(s.x, s.y, s.r - 3, body)) {
-        boss.shots.splice(i, 1);
-        boss.hearts -= 1;
-        burst({ x: s.x, y: s.y }, 28, s.fire ? [[1, 0.4, 0.1], [1, 0.85, 0.3]] : [[0.65, 0.58, 0.68], [0.4, 0.34, 0.45]], 280, 450, 0.7, 6);
-        boss.hurt = 1.2;
-        shake = 12;
-        flash = 0.3;
-        playSfx("die");
-        if (boss.hearts <= 0) {
-          deaths += 1;
-          startBoss(boss.num);
-          return;
-        }
-      } else if (s.x < -40) {
-        boss.shots.splice(i, 1);
-        boss.dodged += 1;
+
+    // Holy Strike Sigils
+    if (!boss.sigil) {
+      boss.sigilCd -= dt;
+      if (boss.sigilCd <= 0) spawnBossSigil();
+    } else {
+      boss.sigil.t += dt;
+      if (circleHitsRect(boss.sigil.x, boss.sigil.y, 24, body)) {
+        boss.bolts.push({
+          x: boss.sigil.x,
+          y: boss.sigil.y,
+          sx: boss.sigil.x,
+          sy: boss.sigil.y,
+          t: 0,
+        });
+        playSfx("respawn");
+        burst({ x: boss.sigil.x, y: boss.sigil.y }, 16, [[0.45, 0.96, 1], [1, 0.9, 0.45]], 180, -80, 0.45, 4);
+        boss.sigil = null;
+        boss.sigilCd = 2.0;
       }
     }
 
-    if (boss.dodged >= boss.total) {
-      boss.endT = 0;
-      shake = 16;
-      playSfx("win");
-      burst({ x: BOSS_X, y: FLOOR_Y - 80 }, 60, [[1, 0.4, 0.2], [1, 0.85, 0.3]], 360, 500, 1.1, 5.5);
+    // Golden Arcane Bolts flying into the Sovereign
+    for (let i = boss.bolts.length - 1; i >= 0; i--) {
+      const b = boss.bolts[i];
+      b.t += dt * 2.6;
+      const k = clamp(b.t, 0, 1);
+      const tx = boss.x;
+      const ty = boss.y - 95;
+      b.x = lerp(b.sx, tx, k);
+      b.y = lerp(b.sy, ty, k) - Math.sin(k * Math.PI) * 90;
+      if (k >= 1) {
+        boss.bolts.splice(i, 1);
+        boss.hp = Math.max(0, boss.hp - 1);
+        boss.hurtFlash = 0.35;
+        boss.recoil = 0.85;
+        shake = Math.max(shake, 10);
+        playSfx("boing");
+        burst({ x: tx, y: ty }, 28, [[1, 0.9, 0.4], [0.4, 0.95, 1], [1, 0.4, 0.2]], 280, 200, 0.6, 5);
+        if (boss.hp <= 0) {
+          boss.endT = 0;
+          boss.anim = "defeat";
+          boss.beam = null;
+          boss.waves = [];
+          boss.meteors = [];
+          boss.orbs = [];
+          boss.sigil = null;
+          shake = 18;
+          playSfx("win");
+          return;
+        } else if (boss.hp <= 4 && boss.phase === 1) {
+          boss.phase = 2;
+          boss.anim = "enrage";
+          boss.enrageT = 0;
+          boss.beam = null;
+          shake = 14;
+          burst({ x: boss.x, y: boss.y - 90 }, 45, [[1, 0.65, 0.2], [1, 0.25, 0.25]], 340, 40, 0.85, 5.5);
+        }
+      }
+    }
+
+    // Active Crimson Shockwaves
+    for (let i = boss.waves.length - 1; i >= 0; i--) {
+      const wv = boss.waves[i];
+      wv.x -= wv.speed * dt;
+      const wr = { x: wv.x - wv.w * 0.5, y: wv.y - wv.h, w: wv.w, h: wv.h };
+      if (rectsIntersect(body, wr)) {
+        damagePlayerInBoss();
+        if (!boss) return;
+      }
+      if (wv.x < -60) boss.waves.splice(i, 1);
+    }
+
+    // Skyfall Meteors
+    for (let i = boss.meteors.length - 1; i >= 0; i--) {
+      const m = boss.meteors[i];
+      if (!m.active) {
+        m.warn -= dt;
+        if (m.warn <= 0) {
+          m.active = true;
+          m.vy = 620;
+        }
+      } else {
+        m.vy = Math.min(920, m.vy + 750 * dt);
+        m.y += m.vy * dt;
+        if (circleHitsRect(m.x, m.y, m.r - 4, body)) {
+          damagePlayerInBoss();
+          if (!boss) return;
+        }
+        if (m.y >= FLOOR_Y - m.r) {
+          shake = Math.max(shake, 5);
+          burst({ x: m.x, y: FLOOR_Y - 6 }, 20, [[1, 0.45, 0.15], [1, 0.85, 0.3]], 240, 380, 0.55, 5);
+          boss.meteors.splice(i, 1);
+        }
+      }
+    }
+
+    // Sweeping / Pulsing Hellfire Beam
+    if (boss.beam) {
+      if (!boss.beam.active) {
+        boss.beam.warn -= dt;
+      } else {
+        boss.beam.dur -= dt;
+        if (rectsIntersect(body, { x: 32, y: boss.beam.y - 13, w: boss.x - 90, h: 26 })) {
+          damagePlayerInBoss();
+          if (!boss) return;
+        }
+        if (boss.beam.dur <= 0) {
+          boss.beam = null;
+          boss.anim = "hover";
+        }
+      }
+    }
+
+    // Bouncing Infernal Orbs
+    for (let i = boss.orbs.length - 1; i >= 0; i--) {
+      const o = boss.orbs[i];
+      o.vy += 980 * dt;
+      o.x += o.vx * dt;
+      o.y += o.vy * dt;
+      if (o.y >= FLOOR_Y - o.r) {
+        o.y = FLOOR_Y - o.r;
+        o.vy = -Math.max(410, Math.abs(o.vy) * 0.88);
+        burst({ x: o.x, y: FLOOR_Y - 2 }, 7, [[1, 0.55, 0.15]], 120, 220, 0.35, 3.5);
+      }
+      if (circleHitsRect(o.x, o.y, o.r - 3, body)) {
+        damagePlayerInBoss();
+        if (!boss) return;
+      }
+      if (o.x < -40) boss.orbs.splice(i, 1);
+    }
+  }
+
+  function drawSovereignBoss(b) {
+    const p2 = b.phase === 2;
+    const isHurt = b.hurtFlash > 0 && Math.floor(clock * 28) % 2 === 0;
+    const isDefeat = b.endT >= 0;
+    const wind = b.anim === "windup" ? clamp(b.animT / Math.max(0.1, b.windupDur), 0, 1) : 0;
+    const rec = b.recoil || 0;
+    const hoverY = isDefeat ? -Math.min(40, b.endT * 20) : Math.sin(clock * 2.8) * 5;
+    const beatSpeed = p2 ? 7.2 : 4.5;
+    const flap = b.anim === "enrage" ? -0.45 : Math.sin(clock * beatSpeed) * 0.26 - wind * 0.32;
+
+    ctx.save();
+    ctx.translate(b.x + rec * 10, b.y + hoverY);
+    if (isDefeat) {
+      ctx.globalAlpha = clamp(1 - Math.max(0, b.endT - 1.5) / 1.0, 0, 1);
+    }
+
+    // Shadow on throne dais
+    ctx.fillStyle = "rgba(0,0,0,0.42)";
+    ctx.beginPath();
+    ctx.ellipse(0, FLOOR_Y - b.y - hoverY + 4, 58, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Sovereign Aura
+    const auraCol = isHurt ? "255,245,190" : (p2 ? "255,140,25" : "220,35,75");
+    glow(0, -105, p2 ? 175 : 145, auraCol, p2 ? 0.42 : 0.3);
+
+    // Enrage shockwave ring
+    if (b.anim === "enrage") {
+      const rr = (b.enrageT / 0.95) * 320;
+      ctx.strokeStyle = `rgba(255,190,60,${1 - b.enrageT / 0.95})`;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(0, -100, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Articulated Seraph-Demon Wings
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * 22, -118);
+      ctx.scale(side, 1);
+      ctx.rotate(flap);
+      // Outer wing membrane
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(42, -88, 128, -74);
+      ctx.quadraticCurveTo(96, -34, 114, 12);
+      ctx.quadraticCurveTo(74, -4, 72, 48);
+      ctx.quadraticCurveTo(42, 16, 26, 56);
+      ctx.lineTo(0, 28);
+      ctx.closePath();
+      ctx.fillStyle = isHurt ? "#fff2c2" : (p2 ? "#6e1a0c" : "#2f071f");
+      ctx.fill();
+      ctx.strokeStyle = p2 ? "#ff9838" : "#d63055";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Glowing molten wing ribs
+      ctx.strokeStyle = p2 ? "rgba(255,215,90,0.85)" : "rgba(255,80,115,0.65)";
+      ctx.lineWidth = 2;
+      for (const [rx, ry] of [[122, -68], [108, 10], [68, 42]]) {
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(44, -44, rx, ry);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Flowing Shadow-Crimson Cloak Tendrils
+    for (let i = -2; i <= 2; i++) {
+      const sway = Math.sin(clock * 4.2 + i * 1.1) * 10;
+      poly(
+        [
+          [i * 12 - 8, -74],
+          [i * 12 + 8, -74],
+          [i * 18 + 14 + sway, -6],
+          [i * 18 - 6 + sway, 4],
+        ],
+        isHurt ? "#ffe8a3" : (i % 2 === 0 ? "#38071a" : "#5e0c28")
+      );
+    }
+
+    // Armored Torso & Molten Core
+    const armorGrad = ctx.createLinearGradient(0, -142, 0, -56);
+    armorGrad.addColorStop(0, isHurt ? "#ffffff" : "#44213e");
+    armorGrad.addColorStop(1, isHurt ? "#ffe0a3" : "#180a1c");
+    poly([[-40, -138], [40, -138], [26, -64], [-26, -64]], armorGrad);
+    ctx.strokeStyle = p2 ? "#ffb84d" : "#ff4762";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Pulsing Molten Heart Core
+    const coreR = 12 + Math.sin(clock * (p2 ? 12 : 6)) * 2.5;
+    glow(0, -104, coreR * 2.5, p2 ? "255,210,70" : "255,70,85", 0.85);
+    disc(0, -104, coreR, p2 ? "#ffe875" : "#ff4d63");
+    disc(0, -104, coreR * 0.45, "#ffffff");
+
+    // Floating Spiked Pauldrons
+    for (const side of [-1, 1]) {
+      const py = -140 + Math.sin(clock * 3.5 + side) * 3;
+      poly(
+        [
+          [side * 28, py + 12],
+          [side * 66, py - 12],
+          [side * 58, py + 22],
+          [side * 24, py + 28],
+        ],
+        isHurt ? "#fff0be" : "#2e132d"
+      );
+      poly([[side * 50, py - 5], [side * 72, py - 24], [side * 60, py + 6]], p2 ? "#ffd35c" : "#ff3b55");
+    }
+
+    // Articulated Weapon Arm & Infernal Halberd
+    ctx.save();
+    const swingAng = wind * 0.85 - rec * 1.15;
+    ctx.translate(-38, -118);
+    ctx.rotate(swingAng);
+    // Arm
+    ctx.strokeStyle = "#8c132b";
+    ctx.lineWidth = 12;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-22, 22);
+    ctx.lineTo(-36, 4);
+    ctx.stroke();
+    // Halberd shaft
+    ctx.save();
+    ctx.translate(-36, 4);
+    ctx.rotate(-0.35);
+    ctx.strokeStyle = "#2b1628";
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(0, 75);
+    ctx.lineTo(0, -110);
+    ctx.stroke();
+    // Glowing Halberd Blade
+    poly([[0, -138], [16, -96], [0, -80], [-22, -98]], p2 ? "#ffd35c" : "#ff4d5a");
+    poly([[0, -128], [8, -98], [0, -88], [-11, -100]], "#fff5cf");
+    if (wind > 0) {
+      glow(0, -110, 24 + wind * 32, "255,170,45", 0.85);
+    }
+    ctx.restore();
+    ctx.restore();
+
+    // Back Arm
+    ctx.strokeStyle = "#6e0e22";
+    ctx.lineWidth = 11;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(36, -118);
+    ctx.lineTo(54, -92);
+    ctx.lineTo(42, -68 - wind * 18);
+    ctx.stroke();
+
+    // Horned Crowned Head
+    ctx.save();
+    ctx.translate(0, -165);
+    ctx.rotate(-rec * 0.14);
+    // Sweeping obsidian horns
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 12, -16);
+      ctx.bezierCurveTo(side * 48, -22, side * 56, -54, side * 38, -76);
+      ctx.bezierCurveTo(side * 38, -46, side * 26, -38, side * 24, -8);
+      ctx.closePath();
+      ctx.fillStyle = isHurt ? "#fff3cf" : "#1c0916";
+      ctx.fill();
+      ctx.strokeStyle = p2 ? "#ffbe4f" : "#ff3d54";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    // Helmet / Faceplate
+    poly([[-24, -14], [0, -28], [24, -14], [18, 18], [0, 28], [-18, 18]], isHurt ? "#ffffff" : "#2c1126");
+    // Glowing Crown Gem
+    poly([[0, -26], [6, -16], [0, -8], [-6, -16]], p2 ? "#ffe875" : "#ff4d63");
+    // Blazing Eyes
+    if (!isDefeat) {
+      const eyeCol = p2 ? "#ffe875" : "#ff5252";
+      for (const side of [-1, 1]) {
+        glow(side * 9, -2, 12, p2 ? "255,220,75" : "255,60,60", 0.85);
+        poly([[side * 3, -2], [side * 15, -7], [side * 13, 3]], eyeCol);
+      }
+    }
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function drawBossArenaDetails() {
+    // Ornate Throne Dais on right side
+    ctx.fillStyle = "rgba(38, 14, 34, 0.92)";
+    ctx.fillRect(BOSS_X - 90, FLOOR_Y - 14, 175, 14);
+    ctx.fillStyle = "rgba(255, 65, 85, 0.65)";
+    ctx.fillRect(BOSS_X - 90, FLOOR_Y - 14, 175, 3);
+
+    // Arena Floor Rune Circles
+    for (const rx of [220, 520, 820]) {
+      const pulse = 0.22 + 0.14 * Math.sin(clock * 3.0 + rx * 0.01);
+      ctx.strokeStyle = rgba(1.0, boss.phase === 2 ? 0.72 : 0.32, 0.35, pulse);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(rx, FLOOR_Y + 2, 46, 7, 0, 0, Math.PI * 2);
+      ctx.stroke();
     }
   }
 
   function drawBoss() {
-    drawFloor();
-    const final = boss.num === 2;
-    const t = boss.endT;
-    if (t < 0) {
-      const more = boss.dodged + boss.shots.length < boss.total;
-      drawDevil(BOSS_X, FLOOR_Y - 4 + Math.sin(clock * 2.5) * 5, 1.5, {
-        wind: more ? clamp(1 - boss.wait / 0.5, 0, 1) : 0,
-        recoil: clamp(1 - (boss.time - boss.threwAt) / 0.3, 0, 1),
-        rage: final,
-      });
-    } else if (final) {
-      drawDevil(t > 0.8 ? BOSS_X - 150 : BOSS_X, FLOOR_Y, 1.5, { dead: t > 0.8 });
-    } else {
-      drawDevil(BOSS_X + t * t * 40, FLOOR_Y - t * t * 70, 1.5);
+    drawTiles();
+    drawEnts();
+    drawBossArenaDetails();
+
+    // Holy Strike Sigil
+    if (boss.sigil) {
+      const s = boss.sigil;
+      const p = 0.5 + 0.5 * Math.sin(clock * 7);
+      glow(s.x, s.y, 34 + p * 8, "90,235,255", 0.55);
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(clock * 2.2);
+      ctx.strokeStyle = "#6ce5ff";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(-14, -14, 28, 28);
+      ctx.rotate(Math.PI / 4);
+      ctx.strokeStyle = "#ffd35c";
+      ctx.strokeRect(-14, -14, 28, 28);
+      ctx.restore();
+      disc(s.x, s.y, 6 + p * 2, "#ffffff");
     }
 
-    for (const s of boss.shots) {
-      if (s.fire) drawFireball(s);
-      else drawRock(s);
+    // Golden Arcane Bolts
+    for (const b of boss.bolts) {
+      glow(b.x, b.y, 26, "255,220,90", 0.9);
+      disc(b.x, b.y, 8, "#fff7c8");
     }
 
-    if (boss.hurt <= 0 || Math.floor(clock * 12) % 2 === 0) {
+    // Meteor Warning Pillars & Meteors
+    for (const m of boss.meteors) {
+      if (!m.active) {
+        const a = 0.2 + 0.35 * Math.sin(clock * 24);
+        ctx.fillStyle = `rgba(255, 80, 40, ${a})`;
+        ctx.fillRect(m.x - 18, TS, 36, FLOOR_Y - TS);
+        ctx.strokeStyle = "rgba(255,220,100,0.85)";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(m.x - 18, FLOOR_Y - 12, 36, 12);
+      } else {
+        glow(m.x, m.y, m.r * 2.4, "255,110,30", 0.75);
+        disc(m.x, m.y, m.r, "#ff681f");
+        disc(m.x, m.y + 4, m.r * 0.55, "#ffe88c");
+      }
+    }
+
+    // Sweeping Hellfire Beam
+    if (boss.beam) {
+      const bx1 = 32;
+      const bx2 = boss.x - 70;
+      const by = boss.beam.y;
+      if (!boss.beam.active) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(255,80,80,${0.4 + 0.45 * Math.sin(clock * 26)})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([10, 8]);
+        ctx.beginPath();
+        ctx.moveTo(bx1, by);
+        ctx.lineTo(bx2, by);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.fillStyle = "rgba(255,50,60,0.38)";
+        ctx.fillRect(bx1, by - 20, bx2 - bx1, 40);
+        ctx.fillStyle = "rgba(255,150,55,0.85)";
+        ctx.fillRect(bx1, by - 11, bx2 - bx1, 22);
+        ctx.fillStyle = "rgba(255,250,220,0.95)";
+        ctx.fillRect(bx1, by - 4, bx2 - bx1, 8);
+      }
+    }
+
+    // Crimson Shockwaves
+    for (const wv of boss.waves) {
+      glow(wv.x, wv.y - wv.h * 0.45, 50, "255,60,60", 0.55);
+      poly(
+        [
+          [wv.x - wv.w * 0.5, wv.y],
+          [wv.x + wv.w * 0.5, wv.y],
+          [wv.x + wv.w * 0.15, wv.y - wv.h],
+          [wv.x - wv.w * 0.4, wv.y - wv.h * 0.7],
+        ],
+        "#ff3b48"
+      );
+      poly(
+        [
+          [wv.x - wv.w * 0.25, wv.y],
+          [wv.x + wv.w * 0.25, wv.y],
+          [wv.x, wv.y - wv.h * 0.8],
+        ],
+        "#ffe082"
+      );
+    }
+
+    // Bouncing Infernal Orbs
+    for (const o of boss.orbs) {
+      glow(o.x, o.y, o.r * 2.4, "255,100,25", 0.7);
+      disc(o.x, o.y, o.r, "#ff5b24");
+      disc(o.x, o.y, o.r * 0.48, "#fff2ad");
+    }
+
+    drawSovereignBoss(boss);
+
+    if (boss.playerInvuln <= 0 || Math.floor(clock * 14) % 2 === 0) {
       drawHero(pos, { x: squash.x * PLAYER_SCALE, y: squash.y * PLAYER_SCALE }, face, animT * 18.0,
         onGround && Math.abs(vel.x) > 30.0, !onGround, vel.y);
     }
@@ -3291,150 +4000,39 @@
       ctx.fillRect(pt.x - pt.s / 2, pt.y - pt.s / 2, pt.s, pt.s);
     }
 
-    drawText(level.name.toUpperCase(), 0, 54, 30, [1, 0.55, 0.55], "center", W);
-    drawText("JUMP over the fire and rocks!", 0, 84, 19, [1, 0.92, 0.62], "center", W);
-    ctx.fillStyle = "rgba(0,0,0,0.55)";
-    ctx.fillRect(W / 2 - 200, 100, 400, 12);
-    ctx.fillStyle = "#ff3b48";
-    ctx.fillRect(W / 2 - 200, 100, 400 * (1 - boss.dodged / boss.total), 12);
-    drawText(`LIVES: ${"♥".repeat(boss.hearts)}`, 0, 54, 22, [1, 0.5, 0.6], "right", W - 240);
-    drawText(fmtTime(Math.ceil(Math.max(0, TIME_LIMIT - limitTime))), 0, 82, 16, [0.92, 0.92, 1], "right", W - 240);
-    if (t >= 0) {
-      drawText(final ? "The Devil is defeated!" : "The Devil escapes!", 0, 280, 52, [1, 0.88, 0.5], "center", W);
-      drawText(final ? "Your brother must be close..." : "\"Catch me if you can! Your brother stays with me!\"",
-        0, 325, 24, [0.95, 0.85, 1], "center", W);
+    // Boss HUD
+    ctx.fillStyle = rgba(0.04, 0.02, 0.08, 0.82);
+    ctx.fillRect(0, 0, W, 34);
+    ctx.fillStyle = rgba(1.0, 0.25, 0.38, 0.4);
+    ctx.fillRect(0, 33, W, 1);
+    drawText("LEVEL 5/5  -  THE INFERNAL SOVEREIGN", 14, 23, 16, [1, 0.82, 0.86]);
+    if (timerDisabled) {
+      drawText("NO TIMER", 0, 23, 15, [0.65, 0.9, 1.0], "center", W);
+    } else {
+      drawText(fmtTime(Math.ceil(Math.max(0, TIME_LIMIT - limitTime))), 0, 23, 16, [0.92, 0.92, 1], "center", W);
     }
-    drawTopLeftInfo(22);
-  }
+    drawText(formatLivesHud(), 0, 23, 16, maxLives > 0 && livesLeft <= 1 ? [1, 0.32, 0.4] : [1, 0.52, 0.65], "right", W - 235);
+    drawText(`DEATHS: ${deaths}`, 0, 23, 16, [0.92, 0.72, 0.8], "right", W - 115);
 
-  // ---- Cutscenes (compact framing, no skip prompt text) ----------------------
-  const SLIDE_TIME = 4.0;
-  const ease = (t) => clamp(t, 0, 1);
+    drawText("LORD MALAKOR, THE INFERNAL SOVEREIGN", 0, 58, 22, [1, 0.76, 0.52], "center", W);
+    drawText("Touch glowing Cyan Sigils to strike the Sovereign!", 0, 82, 16, [0.68, 0.94, 1], "center", W);
+    ctx.fillStyle = "rgba(0,0,0,0.65)";
+    ctx.fillRect(W / 2 - 220, 92, 440, 14);
+    ctx.fillStyle = boss.phase === 2 ? "#ff9e2c" : "#ff3b48";
+    ctx.fillRect(W / 2 - 218, 94, 436 * (boss.hp / boss.maxHp), 10);
+    ctx.strokeStyle = "rgba(255,215,120,0.55)";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(W / 2 - 220, 92, 440, 14);
 
-  const INTRO = [
-    {
-      text: "You and your little brother lived a quiet life...",
-      draw: () => {
-        hero(580, FLOOR_Y, 2.15, 1, false);
-        hero(700, FLOOR_Y, 1.6, -1, false, brotherTheme());
-      },
-    },
-    {
-      text: "Until one night, the Devil came.",
-      draw: (t) => {
-        hero(580, FLOOR_Y, 2.15, 1, false);
-        hero(700, FLOOR_Y, 1.6, 1, false, brotherTheme());
-        drawDevil(1340 - 450 * ease(t / 2.5), FLOOR_Y - 45, 1.25);
-      },
-    },
-    {
-      text: "He grabbed your brother and flew to his castle!",
-      draw: (t) => {
-        const x = 820 + t * 155;
-        const y = FLOOR_Y - 45 - t * 80;
-        drawDevil(x, y, 1.25);
-        hero(x - 45, y + 16, 1.15, -1, false, brotherTheme());
-        hero(580, FLOOR_Y, 2.15, 1, false);
-      },
-    },
-    {
-      text: "Escape all 20 rooms of the castle. Bring him home.",
-      draw: (t) => {
-        hero(340 + t * 175, FLOOR_Y, 2.15, 1, true);
-      },
-    },
-  ];
-
-  function drawCage(x, open) {
-    ctx.strokeStyle = "#c9c2d8";
-    ctx.lineWidth = 4;
-    const size = 104;
-    const lift = open * 165;
-    ctx.strokeRect(x - size / 2, FLOOR_Y - size - lift, size, size);
-    for (let i = -34; i <= 34; i += 17) {
-      ctx.beginPath();
-      ctx.moveTo(x + i, FLOOR_Y - size - lift);
-      ctx.lineTo(x + i, FLOOR_Y - lift);
-      ctx.stroke();
+    if (boss.anim === "enrage") {
+      drawText("PHASE 2: INFERNAL WRATH!", 0, 280, 42, [1, 0.78, 0.25], "center", W);
     }
-  }
-
-  const OUTRO = [
-    {
-      text: "The Devil has fallen. Beyond him is the last room.",
-      draw: (t) => {
-        drawDevil(680, FLOOR_Y, 1.15, { dead: true });
-        hero(240 + t * 85, FLOOR_Y, 2.15, 1, true);
-      },
-    },
-    {
-      text: "\"Brother! You came for me!\"",
-      draw: (t) => {
-        hero(840, FLOOR_Y, 1.6, -1, false, brotherTheme());
-        drawCage(840, ease((t - 1.2) / 1.5));
-        hero(520, FLOOR_Y, 2.15, 1, false);
-      },
-    },
-    {
-      text: "At last, the two of you are together again.",
-      draw: (t) => {
-        const k = ease(t / 2);
-        hero(520 + 85 * k, FLOOR_Y, 2.15, 1, k < 1);
-        hero(840 - 150 * k, FLOOR_Y, 1.6, -1, k < 1, brotherTheme());
-        if (k >= 1) drawText("♥", 0, FLOOR_Y - 115 - Math.sin(clock * 3) * 6, 44, [1, 0.4, 0.55], "center", W);
-      },
-    },
-    {
-      text: "And so you walked home, side by side.  THE END",
-      draw: (t) => {
-        hero(450 + t * 140, FLOOR_Y, 2.15, 1, true);
-        hero(370 + t * 140, FLOOR_Y, 1.6, 1, true, brotherTheme());
-      },
-    },
-  ];
-
-  function startScene(slides, done) {
-    level = { name: "", sub: "", palette: slides === INTRO ? 2 : 1, tips: [], entities: [] };
-    grid = blankGrid();
-    rectTile(grid, "#", 0, 20, COLS, 2);
-    crumbles.clear();
-    ents = [];
-    parts = [];
-    blocksDirty = true;
-    scene = { slides, i: 0, t: 0, done };
-    state = State.SCENE;
-    fadeIn = 1.0;
-    keys.clear();
-    syncMenuChrome();
-  }
-
-  function advanceScene() {
-    scene.i += 1;
-    scene.t = 0;
-    fadeIn = 1.0;
-    if (scene.i >= scene.slides.length) {
-      const done = scene.done;
-      scene = null;
-      done();
+    if (boss.endT >= 0) {
+      drawText("THE SOVEREIGN HAS FALLEN!", 0, 275, 52, [1, 0.88, 0.45], "center", W);
+      drawText("Victory awaits...", 0, 322, 24, [0.95, 0.9, 1], "center", W);
     }
+    drawTopLeftInfo(52);
   }
-
-  function updateScene(dt) {
-    scene.t += dt;
-    if (scene.t >= SLIDE_TIME) advanceScene();
-  }
-
-  function drawScene() {
-    const slide = scene.slides[scene.i];
-    drawFloor();
-    slide.draw(scene.t);
-    resetTf();
-    drawText(slide.text, 0, 120, 28, [1, 0.94, 0.85], "center", W);
-  }
-
-  canvas.addEventListener("click", () => {
-    if (state === State.SCENE && !isAnyModalOpen()) advanceScene();
-  });
 
   // --------------------------------------------------------------------------
   // Level Editor (levels are saved in this browser)
@@ -3617,14 +4215,17 @@
       edStatus.textContent = "Place an Exit first";
       return;
     }
-    if (isLocked) {
+    if (!timerDisabled && isLocked) {
       showLock();
       return;
     }
     ensureAudio();
     leaveEditorScreen();
+    runMode = "editor";
     deaths = 0;
+    livesLeft = maxLives;
     totalTime = 0;
+    checkpoint = null;
     loadLevel(-1);
     beginPlay();
     document.activeElement.blur();
@@ -3737,13 +4338,17 @@
   // --------------------------------------------------------------------------
   const keys = new Set();
 
+  function restartActiveRun() {
+    if (runMode === "main") startMainRun();
+    else if (runMode === "extra") startRunFromOrder();
+    else playCustomLevel();
+  }
+
   function pressJump(bufTime = 0.12) {
     if (state === State.TITLE) {
-      openPlayPassGate();
-    } else if (state === State.END) {
-      startRunFromOrder();
-    } else if (state === State.SCENE) {
-      advanceScene();
+      openPlayPassGate("main");
+    } else if (state === State.END || state === State.GAMEOVER) {
+      restartActiveRun();
     } else {
       jumpBuf = Math.max(jumpBuf, bufTime);
     }
@@ -3757,7 +4362,7 @@
       return;
     }
 
-    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !musicModalOpen && !controlsModalOpen && !timerModalOpen && !shiftModalOpen) {
+    if (e.code === "KeyP" && (state === State.PLAY || state === State.DEAD || state === State.WON || state === State.BOSS) && !playPassOpen && !orderModalOpen && !settingsModalOpen && !musicModalOpen && !controlsModalOpen && !timerModalOpen && !livesModalOpen && !shiftModalOpen) {
       e.preventDefault();
       togglePause();
       return;
@@ -3775,6 +4380,7 @@
     if (isAnyModalOpen()) {
       if (e.code === "Escape") {
         if (timerModalOpen) { closeTimerModal(); return; }
+        if (livesModalOpen) { closeLivesModal(); return; }
         if (isPaused) togglePause();
         else if (playPassOpen) closePlayPassGate();
         else if (orderModalOpen) closeOrderModal();
@@ -3804,17 +4410,21 @@
       return;
     }
 
-    if (state === State.TITLE || state === State.END) {
+    if (state === State.TITLE || state === State.END || state === State.GAMEOVER) {
       if (e.code === "Enter") {
-        if (state === State.TITLE) openPlayPassGate();
-        else startRunFromOrder();
+        if (state === State.TITLE) openPlayPassGate("main");
+        else restartActiveRun();
+      } else if (e.code === "Escape" && (state === State.END || state === State.GAMEOVER)) {
+        state = State.TITLE;
+        syncMenuChrome();
       }
-    } else if (state === State.SCENE || state === State.BOSS) {
-      if (e.code === "Enter" && state === State.SCENE) {
-        advanceScene();
-      } else if (e.code === "KeyR" && state === State.BOSS) {
-        startBoss(boss.num);
+    } else if (state === State.BOSS) {
+      if (e.code === "KeyR") {
+        startBoss(1);
+      } else if (e.code === "KeyN") {
+        openShiftModal();
       } else if (e.code === "Escape") {
+        boss = null;
         state = State.TITLE;
         syncMenuChrome();
       }
@@ -3894,14 +4504,14 @@
       const pL = pos.x - PW / 2.0 + 2.0;
       const pR = pos.x + PW / 2.0 - 2.0;
       for (const e of ents) {
-        if (e.type !== "plat") continue;
+        if (e.type !== "plat" && e.type !== "crusher") continue;
         if (pR > e.x && pL < e.x + e.w) {
-          const prevPlatY = e.y - e.dy;
+          const prevPlatY = e.y - (e.dy || 0);
           if (prevY <= prevPlatY + 6.0 && pos.y >= e.y) {
             pos.y = e.y;
             vel.y = 0.0;
             onGround = true;
-            standingPlat = e;
+            standingPlat = e.type === "plat" ? e : null;
             return;
           }
         }
@@ -3943,6 +4553,69 @@
           e.dx = e.x - oldX;
           e.dy = e.y - oldY;
         }
+      } else if (e.type === "pendulum") {
+        e.ang = e.maxA * Math.sin(clock * e.speed + e.phase);
+        e.x = e.ax + Math.sin(e.ang) * e.len;
+        e.y = e.ay + Math.cos(e.ang) * e.len;
+      } else if (e.type === "geyser") {
+        const cyc = (clock + e.phase) % e.period;
+        if (cyc < e.activeDur) {
+          e.state = "active";
+          e.warn = 0;
+          const ramp = Math.min(1, cyc / 0.12, (e.activeDur - cyc) / 0.12);
+          e.curH = e.maxH * clamp(ramp, 0, 1);
+        } else if (cyc >= e.period - 0.85) {
+          e.state = "warn";
+          e.warn = (cyc - (e.period - 0.85)) / 0.85;
+          e.curH = 0;
+        } else {
+          e.state = "idle";
+          e.warn = 0;
+          e.curH = 0;
+        }
+      } else if (e.type === "laser") {
+        const cyc = (clock + e.phase) % e.period;
+        if (cyc < e.activeDur) {
+          e.state = "active";
+          e.warn = 0;
+        } else if (cyc >= e.period - 0.85) {
+          e.state = "warn";
+          e.warn = (cyc - (e.period - 0.85)) / 0.85;
+        } else {
+          e.state = "idle";
+          e.warn = 0;
+        }
+      } else if (e.type === "wisps") {
+        e.ang = e.phase + clock * e.speed;
+      } else if (e.type === "crusher") {
+        const oldY = e.y;
+        const cyc = (clock + e.phase) % e.period;
+        const warnT = 0.55;
+        const slamT = 0.22;
+        const waitT = 0.45;
+        if (cyc < warnT) {
+          e.y = e.y0;
+          e.warn = cyc / warnT;
+          e.slammed = false;
+        } else if (cyc < warnT + slamT) {
+          const k = (cyc - warnT) / slamT;
+          e.y = lerp(e.y0, e.y1, k * k);
+          e.warn = 0;
+        } else if (cyc < warnT + slamT + waitT) {
+          e.y = e.y1;
+          e.warn = 0;
+          if (!e.slammed) {
+            e.slammed = true;
+            shake = Math.max(shake, 3.5);
+            burst({ x: e.x + e.w * 0.5, y: e.y1 + e.h }, 8, [[0.85, 0.72, 0.95], [1.0, 0.5, 0.3]], 120, 300, 0.35, 3.5);
+          }
+        } else {
+          const riseT = Math.max(0.1, e.period - (warnT + slamT + waitT));
+          const k = (cyc - (warnT + slamT + waitT)) / riseT;
+          e.y = lerp(e.y1, e.y0, k);
+          e.warn = 0;
+        }
+        e.dy = e.y - oldY;
       }
     }
   }
@@ -4058,6 +4731,17 @@
     }
     vel.y = Math.min(vel.y + GRAV * dt, MAX_FALL);
 
+    // Arcane wind updraft columns gently lift the hero
+    const playerBox = { x: pos.x - PW * 0.4, y: pos.y - PH, w: PW * 0.8, h: PH };
+    for (const e of ents) {
+      if (e.type !== "updraft") continue;
+      if (rectsIntersect(playerBox, { x: e.x + 4, y: e.y - e.h, w: e.w - 8, h: e.h })) {
+        vel.y = moveToward(vel.y, -310.0, 2750.0 * dt);
+        onGround = false;
+        coyote = Math.max(coyote, 0.08);
+      }
+    }
+
     const wasGround = onGround;
     const impact = vel.y;
     const prevY = pos.y;
@@ -4099,6 +4783,20 @@
     return Math.hypot(nx - cx, ny - cy) < rad;
   }
 
+  function segmentHitsRect(x1, y1, x2, y2, r, pad = 0) {
+    const minX = r.x - pad;
+    const maxX = r.x + r.w + pad;
+    const minY = r.y - pad;
+    const maxY = r.y + r.h + pad;
+    for (let i = 0; i <= 12; i++) {
+      const t = i / 12;
+      const sx = lerp(x1, x2, t);
+      const sy = lerp(y1, y2, t);
+      if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) return true;
+    }
+    return false;
+  }
+
   function checkHazards() {
     const pr = { x: pos.x - PW / 2.0 + 3.0, y: pos.y - PH + 4.0, w: PW - 6.0, h: PH - 6.0 };
     const l = clamp(Math.floor(pr.x / TS), 0, COLS - 1);
@@ -4126,6 +4824,13 @@
             die("Melted in molten lava!");
             return;
           }
+        } else if (c === "C") {
+          if ((!checkpoint || checkpoint.x !== cx || checkpoint.y !== cy) && rectsIntersect(pr, { x: px + 4, y: py + 4, w: 24, h: 28 })) {
+            checkpoint = { x: cx, y: cy };
+            checkpointToastT = 1.8;
+            playSfx("respawn");
+            burst({ x: px + 16, y: py + 14 }, 18, [[0.35, 0.95, 1.0], [1.0, 0.88, 0.38]], 160, 120, 0.6, 4.0);
+          }
         } else if (c === "E") {
           if (rectsIntersect(pr, { x: px + 5, y: py + 2, w: 22, h: 30 })) {
             win({ x: px + 16, y: py + 16 });
@@ -4152,6 +4857,36 @@
           die("Sliced by a sawblade!");
           return;
         }
+      } else if (e.type === "pendulum") {
+        if (circleHitsRect(e.x, e.y, e.r - 4, pr)) {
+          die("Smashed by an inferno mace!");
+          return;
+        }
+      } else if (e.type === "geyser" && e.state === "active" && e.curH > 8) {
+        if (rectsIntersect(pr, { x: e.x + 5, y: e.y - e.curH + 6, w: e.w - 10, h: e.curH - 6 })) {
+          die("Scorched by a magma geyser!");
+          return;
+        }
+      } else if (e.type === "laser" && e.state === "active") {
+        if (segmentHitsRect(e.x1, e.y1, e.x2, e.y2, pr, 5)) {
+          die("Vaporized by an arcane beam!");
+          return;
+        }
+      } else if (e.type === "wisps") {
+        for (let k = 0; k < e.count; k++) {
+          const a = e.ang + (k * Math.PI * 2) / e.count;
+          const ox = e.cx + Math.cos(a) * e.radius;
+          const oy = e.cy + Math.sin(a) * e.radius;
+          if (circleHitsRect(ox, oy, 9.5, pr)) {
+            die("Burned by an orbiting wisp!");
+            return;
+          }
+        }
+      } else if (e.type === "crusher") {
+        if (rectsIntersect(pr, { x: e.x + 3, y: e.y + e.h - 10, w: e.w - 6, h: 12 })) {
+          die("Crushed by a rune stone!");
+          return;
+        }
       }
     }
   }
@@ -4161,9 +4896,14 @@
     state = State.DEAD;
     stateT = 0.0;
     deaths += 1;
+    if (maxLives > 0) {
+      livesLeft = Math.max(0, livesLeft - 1);
+    }
     shake = 14.0;
     flash = 0.35;
-    taunt = msg !== "" ? msg : taunts[Math.floor(Math.random() * taunts.length)];
+    taunt = (maxLives > 0 && livesLeft === 0)
+      ? "Out of lives!"
+      : (msg !== "" ? msg : taunts[Math.floor(Math.random() * taunts.length)]);
     burst(
       { x: pos.x, y: pos.y - PH * 0.5 },
       52,
@@ -4247,6 +4987,10 @@
     { top: [0.09, 0.04, 0.16], mid: [0.16, 0.05, 0.18], bot: [0.30, 0.06, 0.14], trim: [0.88, 0.28, 0.65], spire: [0.06, 0.02, 0.11] },
     { top: [0.12, 0.04, 0.14], mid: [0.22, 0.06, 0.14], bot: [0.38, 0.09, 0.09], trim: [1.0, 0.42, 0.25], spire: [0.08, 0.02, 0.09] },
     { top: [0.07, 0.05, 0.18], mid: [0.14, 0.07, 0.24], bot: [0.26, 0.08, 0.20], trim: [0.68, 0.42, 1.0], spire: [0.05, 0.03, 0.12] },
+    { top: [0.03, 0.09, 0.14], mid: [0.06, 0.17, 0.22], bot: [0.10, 0.25, 0.24], trim: [0.25, 0.92, 0.82], spire: [0.02, 0.06, 0.09], ornate: true, moon: [0.35, 0.95, 0.85] },
+    { top: [0.13, 0.05, 0.06], mid: [0.24, 0.09, 0.06], bot: [0.38, 0.14, 0.05], trim: [1.0, 0.62, 0.22], spire: [0.08, 0.03, 0.04], ornate: true, moon: [1.0, 0.55, 0.18] },
+    { top: [0.05, 0.04, 0.16], mid: [0.11, 0.07, 0.28], bot: [0.20, 0.09, 0.34], trim: [0.58, 0.68, 1.0], spire: [0.04, 0.02, 0.11], ornate: true, moon: [0.62, 0.72, 1.0] },
+    { top: [0.10, 0.02, 0.06], mid: [0.20, 0.03, 0.09], bot: [0.34, 0.05, 0.10], trim: [1.0, 0.32, 0.36], spire: [0.06, 0.01, 0.04], ornate: true, moon: [1.0, 0.28, 0.32] },
   ];
 
   function resetTf() {
@@ -4311,21 +5055,44 @@
     bctx.fillStyle = grad;
     bctx.fillRect(-20, -20, W + 40, H + 40);
 
-    const moonX = W * 0.78;
-    const moonY = 148;
-    const moonGlow = bctx.createRadialGradient(moonX, moonY, 18, moonX, moonY, 170);
-    moonGlow.addColorStop(0, rgba(1.0, 0.35, 0.28, 0.24));
-    moonGlow.addColorStop(0.5, rgba(0.8, 0.18, 0.35, 0.08));
+    const moonX = pal.ornate ? W * 0.5 : W * 0.78;
+    const moonY = pal.ornate ? 190 : 148;
+    const mCol = pal.moon || [1.0, 0.45, 0.35];
+    const moonGlow = bctx.createRadialGradient(moonX, moonY, 18, moonX, moonY, pal.ornate ? 240 : 170);
+    moonGlow.addColorStop(0, rgba(mCol[0], mCol[1], mCol[2], pal.ornate ? 0.30 : 0.24));
+    moonGlow.addColorStop(0.5, rgba(mCol[0] * 0.7, mCol[1] * 0.4, mCol[2] * 0.7, 0.10));
     moonGlow.addColorStop(1, rgba(0, 0, 0, 0));
     bctx.fillStyle = moonGlow;
     bctx.beginPath();
-    bctx.arc(moonX, moonY, 170, 0, Math.PI * 2);
+    bctx.arc(moonX, moonY, pal.ornate ? 240 : 170, 0, Math.PI * 2);
     bctx.fill();
 
-    bctx.fillStyle = rgba(1.0, 0.45, 0.35, 0.22);
+    bctx.fillStyle = rgba(mCol[0], mCol[1], mCol[2], pal.ornate ? 0.26 : 0.22);
     bctx.beginPath();
-    bctx.arc(moonX, moonY, 44, 0, Math.PI * 2);
+    bctx.arc(moonX, moonY, pal.ornate ? 64 : 44, 0, Math.PI * 2);
     bctx.fill();
+
+    if (pal.ornate) {
+      bctx.strokeStyle = rgba(mCol[0], mCol[1], mCol[2], 0.18);
+      bctx.lineWidth = 2;
+      bctx.beginPath();
+      bctx.arc(moonX, moonY, 84, 0, Math.PI * 2);
+      bctx.stroke();
+      bctx.beginPath();
+      bctx.arc(moonX, moonY, 108, 0, Math.PI * 2);
+      bctx.stroke();
+
+      for (let i = 0; i < 6; i++) {
+        const px = 110 + i * 212;
+        bctx.fillStyle = rgba(pal.spire[0], pal.spire[1], pal.spire[2], 0.55);
+        bctx.fillRect(px - 22, 60, 44, H - 60);
+        bctx.strokeStyle = rgba(pal.trim[0], pal.trim[1], pal.trim[2], 0.14);
+        bctx.lineWidth = 2;
+        bctx.strokeRect(px - 14, 80, 28, H - 100);
+        bctx.fillStyle = rgba(mCol[0], mCol[1], mCol[2], 0.15);
+        bctx.fillRect(px - 4, 140, 8, 90);
+      }
+    }
 
     bctx.fillStyle = rgba(pal.spire[0], pal.spire[1], pal.spire[2], 0.52);
     for (let i = 0; i < 14; i++) {
@@ -4658,6 +5425,260 @@
     ctx.stroke();
   }
 
+  function drawCheckpoint(px, py, cx, cy) {
+    const active = checkpoint && checkpoint.x === cx && checkpoint.y === cy;
+    const pulse = 0.5 + 0.5 * Math.sin(clock * 5.0);
+    ctx.fillStyle = rgba(0.24, 0.20, 0.34);
+    ctx.fillRect(px + 9, py + 20, 14, 12);
+    ctx.fillStyle = rgba(0.38, 0.34, 0.52);
+    ctx.fillRect(px + 6, py + 17, 20, 5);
+
+    const flameCol = active ? [0.35, 0.95, 1.0] : [1.0, 0.58, 0.22];
+    const glowRad = active ? 26 + pulse * 5 : 15 + pulse * 3;
+    const grad = ctx.createRadialGradient(px + 16, py + 12, 2, px + 16, py + 12, glowRad);
+    grad.addColorStop(0, rgba(flameCol[0], flameCol[1], flameCol[2], active ? 0.55 : 0.32));
+    grad.addColorStop(1, rgba(flameCol[0], flameCol[1], flameCol[2], 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(px + 16, py + 12, glowRad, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = rgba(flameCol[0], flameCol[1], flameCol[2], 0.95);
+    ctx.beginPath();
+    ctx.moveTo(px + 10, py + 17);
+    ctx.quadraticCurveTo(px + 11, py + 4 - pulse * 4, px + 16, py + 2 - pulse * 5);
+    ctx.quadraticCurveTo(px + 21, py + 4 - pulse * 4, px + 22, py + 17);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = rgba(1, 0.98, 0.85, 0.9);
+    ctx.beginPath();
+    ctx.arc(px + 16, py + 12, active ? 4 : 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawPendulum(e) {
+    const links = 8;
+    ctx.strokeStyle = rgba(0.18, 0.14, 0.24);
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(e.ax, e.ay);
+    ctx.lineTo(e.x, e.y);
+    ctx.stroke();
+
+    for (let i = 0; i <= links; i++) {
+      const t = i / links;
+      const lx = lerp(e.ax, e.x, t);
+      const ly = lerp(e.ay, e.y, t);
+      ctx.fillStyle = i % 2 === 0 ? rgba(0.75, 0.78, 0.88) : rgba(1.0, 0.45, 0.25);
+      ctx.beginPath();
+      ctx.arc(lx, ly, i === 0 ? 6 : 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = rgba(1.0, 0.28, 0.22, 0.22);
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r + 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    const spikes = 10;
+    ctx.fillStyle = rgba(0.92, 0.94, 1.0);
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const a = e.ang + (i * Math.PI) / spikes;
+      const rr = i % 2 === 0 ? e.r + 3 : e.r - 4;
+      const sx = e.x + Math.cos(a) * rr;
+      const sy = e.y + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = rgba(0.24, 0.14, 0.24);
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r - 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = rgba(1.0, 0.45, 0.18);
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawGeyser(e) {
+    ctx.fillStyle = rgba(0.18, 0.12, 0.22);
+    ctx.fillRect(e.x + 2, e.y - 8, e.w - 4, 8);
+    ctx.fillStyle = e.state === "active"
+      ? rgba(1.0, 0.85, 0.3)
+      : e.state === "warn"
+      ? rgba(1.0, 0.5, 0.15, 0.5 + 0.5 * Math.sin(clock * 24))
+      : rgba(0.65, 0.22, 0.12, 0.6);
+    ctx.fillRect(e.x + 5, e.y - 7, e.w - 10, 4);
+
+    if (e.state === "warn") {
+      for (let i = 0; i < 4; i++) {
+        const k = (clock * 3.5 + i * 0.25) % 1;
+        ctx.fillStyle = rgba(1.0, 0.72, 0.22, (1 - k) * e.warn);
+        ctx.beginPath();
+        ctx.arc(e.x + 8 + ((i * 7) % 18), e.y - 10 - k * 28, 3.2 * (1 - k * 0.5), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (e.state === "active" && e.curH > 4) {
+      const topY = e.y - e.curH;
+      const g = ctx.createLinearGradient(e.x, topY, e.x + e.w, topY);
+      g.addColorStop(0, "rgba(255,80,20,0.2)");
+      g.addColorStop(0.5, "rgba(255,190,60,0.92)");
+      g.addColorStop(1, "rgba(255,80,20,0.2)");
+      ctx.fillStyle = g;
+      ctx.fillRect(e.x + 4, topY, e.w - 8, e.curH);
+      ctx.fillStyle = "rgba(255,245,190,0.85)";
+      const wobble = Math.sin(clock * 26) * 2.5;
+      ctx.fillRect(e.x + 11 + wobble, topY + 4, 10, Math.max(0, e.curH - 8));
+    }
+  }
+
+  function drawLaser(e) {
+    if (e.state === "warn") {
+      ctx.save();
+      ctx.strokeStyle = rgba(1.0, 0.35, 0.35, 0.45 + 0.45 * Math.sin(clock * 24));
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(e.x1, e.y1);
+      ctx.lineTo(e.x2, e.y2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (e.state === "active") {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "rgba(255,60,70,0.38)";
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.moveTo(e.x1, e.y1);
+      ctx.lineTo(e.x2, e.y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(255,140,60,0.85)";
+      ctx.lineWidth = 9;
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(255,248,210,0.95)";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const [ex, ey] of [[e.x1, e.y1], [e.x2, e.y2]]) {
+      ctx.fillStyle = rgba(0.24, 0.16, 0.36);
+      ctx.beginPath();
+      ctx.arc(ex, ey, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = e.state === "active"
+        ? rgba(1.0, 0.9, 0.45)
+        : e.state === "warn"
+        ? rgba(1.0, 0.38, 0.38)
+        : rgba(0.65, 0.45, 0.85);
+      ctx.beginPath();
+      ctx.arc(ex, ey, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawWisps(e) {
+    ctx.fillStyle = rgba(0.22, 0.14, 0.34);
+    ctx.beginPath();
+    ctx.arc(e.cx, e.cy, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = rgba(0.75, 0.45, 1.0, 0.35);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(e.cx, e.cy, e.radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    for (let k = 0; k < e.count; k++) {
+      const a = e.ang + (k * Math.PI * 2) / e.count;
+      const ox = e.cx + Math.cos(a) * e.radius;
+      const oy = e.cy + Math.sin(a) * e.radius;
+      const ta = a - Math.sign(e.speed) * 0.25;
+      ctx.strokeStyle = "rgba(255,110,40,0.45)";
+      ctx.lineWidth = 6;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(e.cx + Math.cos(ta) * e.radius, e.cy + Math.sin(ta) * e.radius);
+      ctx.lineTo(ox, oy);
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(255,90,30,0.35)";
+      ctx.beginPath();
+      ctx.arc(ox, oy, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ff7828";
+      ctx.beginPath();
+      ctx.arc(ox, oy, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff4c2";
+      ctx.beginPath();
+      ctx.arc(ox, oy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawCrusher(e) {
+    const jx = e.warn > 0 ? randRange(-2, 2) * e.warn : 0;
+    const x = e.x + jx;
+    const y = e.y;
+
+    ctx.fillStyle = rgba(0.18, 0.14, 0.28);
+    ctx.beginPath();
+    ctx.roundRect(x, y, e.w, e.h - 4, 4);
+    ctx.fill();
+    ctx.strokeStyle = e.warn > 0 ? rgba(1.0, 0.45, 0.3, 0.9) : rgba(0.65, 0.55, 0.95, 0.7);
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = e.warn > 0 ? "#ff5247" : "#7ee8ff";
+    ctx.fillRect(x + e.w * 0.5 - 8, y + 9, 16, 6);
+
+    const count = Math.floor(e.w / 16);
+    for (let i = 0; i < count; i++) {
+      const sx = x + i * 16;
+      ctx.fillStyle = "#e8eaf6";
+      ctx.beginPath();
+      ctx.moveTo(sx + 2, y + e.h - 6);
+      ctx.lineTo(sx + 14, y + e.h - 6);
+      ctx.lineTo(sx + 8, y + e.h + 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawUpdraft(e) {
+    const topY = e.y - e.h;
+    const grad = ctx.createLinearGradient(0, e.y, 0, topY);
+    grad.addColorStop(0, "rgba(70, 235, 255, 0.28)");
+    grad.addColorStop(0.7, "rgba(130, 170, 255, 0.12)");
+    grad.addColorStop(1, "rgba(130, 170, 255, 0.0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(e.x + 4, topY, e.w - 8, e.h);
+
+    ctx.fillStyle = rgba(0.16, 0.24, 0.36);
+    ctx.fillRect(e.x + 2, e.y - 6, e.w - 4, 6);
+    ctx.fillStyle = rgba(0.35, 0.95, 1.0, 0.85);
+    ctx.fillRect(e.x + 6, e.y - 6, e.w - 12, 3);
+
+    for (let i = 0; i < 6; i++) {
+      const k = (clock * 1.4 + i / 6) % 1;
+      const lx = e.x + 10 + ((i * 19) % Math.max(12, e.w - 20));
+      const ly = lerp(e.y - 8, topY + 12, k);
+      ctx.strokeStyle = rgba(0.55, 0.96, 1.0, 0.65 * (1 - k));
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(lx + Math.sin(clock * 6 + i) * 3, ly - 18);
+      ctx.stroke();
+    }
+  }
+
   function paintBlocks() {
     blockCtx.clearRect(0, 0, W, H);
     dynTiles = [];
@@ -4668,7 +5689,7 @@
         const py = y * TS;
         if (c === "#") {
           drawBlock(blockCtx, px, py, x, y);
-        } else if (c === "^" || c === "v" || c === "~" || c === "E" || c === "=") {
+        } else if (c === "^" || c === "v" || c === "~" || c === "E" || c === "=" || c === "C") {
           dynTiles.push({ x, y, c, px, py, key: cellKey(x, y) });
         }
       }
@@ -4686,6 +5707,7 @@
       else if (t.c === "~") drawLava(t.px, t.py, t.x);
       else if (t.c === "E") drawDoor(t.px, t.py);
       else if (t.c === "=") drawSpring(t.px, t.py, t.key);
+      else if (t.c === "C") drawCheckpoint(t.px, t.py, t.x, t.y);
     }
     for (const f of crumbles.values()) {
       drawCrumble(f.x * TS, f.y * TS, f);
@@ -4694,10 +5716,18 @@
 
   function drawEnts() {
     for (const e of ents) {
-      if (e.type === "plat") drawPlatform(e);
+      if (e.type === "updraft") drawUpdraft(e);
     }
     for (const e of ents) {
-      if (e.type === "saw") drawSaw(e);
+      if (e.type === "plat") drawPlatform(e);
+      else if (e.type === "crusher") drawCrusher(e);
+    }
+    for (const e of ents) {
+      if (e.type === "geyser") drawGeyser(e);
+      else if (e.type === "laser") drawLaser(e);
+      else if (e.type === "pendulum") drawPendulum(e);
+      else if (e.type === "wisps") drawWisps(e);
+      else if (e.type === "saw") drawSaw(e);
     }
   }
 
@@ -4857,6 +5887,12 @@
     ctx.fill();
   }
 
+  function formatLivesHud() {
+    if (maxLives === 0) return "LIVES: ∞";
+    if (maxLives <= 7) return `LIVES: ${"♥".repeat(livesLeft)}${"♡".repeat(Math.max(0, maxLives - livesLeft))}`;
+    return `LIVES: ♥ × ${livesLeft}`;
+  }
+
   function drawHud() {
     ctx.fillStyle = rgba(0.04, 0.02, 0.08, 0.78);
     ctx.fillRect(0, 0, W, 34);
@@ -4864,48 +5900,63 @@
     ctx.fillRect(0, 33, W, 1);
 
     const custom = levelIdx === -1;
+    const isMain = runMode === "main" && !custom;
     const queueLabel = custom
       ? "MY LEVEL"
+      : isMain
+      ? `LEVEL ${mainIdx + 1}/${MAIN_LEVEL_COUNT}`
       : isDefaultOrder()
-      ? `LEVEL ${levelIdx + 1}/${LEVEL_COUNT}`
-      : `LEVEL ${levelIdx + 1} (${orderPos + 1}/${levelOrder.length})`;
+      ? `EXTRA ${levelIdx + 1}/${LEVEL_COUNT}`
+      : `EXTRA ${levelIdx + 1} (${orderPos + 1}/${levelOrder.length})`;
     drawText(`${queueLabel}  -  ${level.name}`, 14, 23, 16, [1, 0.84, 0.88]);
 
-    const pipCount = custom ? 0 : levelOrder.length;
+    const pipCount = custom ? 0 : (isMain ? MAIN_LEVEL_COUNT : levelOrder.length);
+    const activePos = isMain ? mainIdx : orderPos;
     const pipStep = pipCount <= 12 ? 15 : 11;
     const pipW = pipCount <= 12 ? 10 : 8;
-    const pipStartX = 355;
+    const pipStartX = 365;
     for (let i = 0; i < pipCount; i++) {
       const px = pipStartX + i * pipStep;
       if (px > 590) break;
-      if (i < orderPos) ctx.fillStyle = rgba(0.35, 0.95, 0.55);
-      else if (i === orderPos) ctx.fillStyle = rgba(1.0, 0.82, 0.3);
+      if (i < activePos) ctx.fillStyle = rgba(0.35, 0.95, 0.55);
+      else if (i === activePos) ctx.fillStyle = rgba(1.0, 0.82, 0.3);
       else ctx.fillStyle = rgba(1, 1, 1, 0.2);
       ctx.fillRect(px, 13, pipW, 8);
     }
 
-    const remaining = Math.max(0.0, TIME_LIMIT - limitTime);
-    const timeCol = remaining <= 60.0 ? [1, 0.4, 0.4] : [0.92, 0.92, 1.0];
-    drawText(fmtTime(Math.ceil(remaining)), 0, 23, 16, timeCol, "center", W);
-    drawText(`DEATHS: ${deaths}`, 0, 23, 16, [1, 0.48, 0.54], "right", W - 120.0);
+    if (timerDisabled) {
+      drawText("NO TIMER", 0, 23, 15, [0.65, 0.9, 1.0], "center", W);
+    } else {
+      const remaining = Math.max(0.0, TIME_LIMIT - limitTime);
+      const timeCol = remaining <= 60.0 ? [1, 0.4, 0.4] : [0.92, 0.92, 1.0];
+      drawText(fmtTime(Math.ceil(remaining)), 0, 23, 16, timeCol, "center", W);
+    }
+    const livesCol = maxLives > 0 && livesLeft <= 1 ? [1, 0.32, 0.4] : [1, 0.52, 0.65];
+    drawText(formatLivesHud(), 0, 23, 16, livesCol, "right", W - 235.0);
+    drawText(`DEATHS: ${deaths}`, 0, 23, 16, [0.92, 0.72, 0.8], "right", W - 115.0);
 
     // Top-left FPS & Hand Control Telemetry
     drawTopLeftInfo(52);
 
+    if (checkpointToastT > 0.0 && state === State.PLAY) {
+      const ca = clamp(checkpointToastT / 0.5, 0, 1);
+      drawText("CHECKPOINT REACHED!", 0, 114, 24, [0.45, 0.98, 1.0, ca], "center", W);
+    }
+
     // Bigger Top Hint Banner for instructional level callouts
     if (level.tips && level.tips.length > 0 && state === State.PLAY) {
       const tipText = level.tips[0];
-      ctx.font = 'bold 22px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.font = 'bold 20px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
       const tw = Math.min(820, Math.max(420, ctx.measureText(tipText).width + 48));
       const tx = W * 0.5 - tw * 0.5;
       ctx.fillStyle = rgba(0.08, 0.04, 0.14, 0.82);
       ctx.beginPath();
-      ctx.roundRect(tx, 48, tw, 44, 10);
+      ctx.roundRect(tx, 48, tw, 40, 10);
       ctx.fill();
       ctx.strokeStyle = rgba(1.0, 0.78, 0.28, 0.55);
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      drawText(tipText, 0, 77, 22, [1.0, 0.92, 0.62], "center", W);
+      drawText(tipText, 0, 75, 20, [1.0, 0.92, 0.62], "center", W);
     }
 
     if (bannerT > 0.0 && state === State.PLAY) {
@@ -4919,9 +5970,11 @@
       ctx.stroke();
       const bannerHeading = levelIdx === -1
         ? "MY LEVEL"
+        : isMain
+        ? `TRIAL ${mainIdx + 1} OF ${MAIN_LEVEL_COUNT}`
         : isDefaultOrder()
-        ? `LEVEL ${levelIdx + 1} OF ${LEVEL_COUNT}`
-        : `LEVEL ${levelIdx + 1}  (${orderPos + 1} OF ${levelOrder.length})`;
+        ? `EXTRA LEVEL ${levelIdx + 1} OF ${LEVEL_COUNT}`
+        : `EXTRA LEVEL ${levelIdx + 1}  (${orderPos + 1} OF ${levelOrder.length})`;
       drawText(bannerHeading, 0, 148, 22, [1, 0.62, 0.62, a], "center", W);
       drawText(level.name, 0, 198, 50, [1, 1, 1, a], "center", W);
       drawText(level.sub, 0, 232, 21, [0.92, 0.82, 1, a], "center", W);
@@ -4930,6 +5983,9 @@
     if (state === State.DEAD) {
       const a2 = clamp(stateT * 6.0, 0.0, 1.0);
       drawText(taunt, 0, H / 2.0 - 40.0, 40, [1, 0.85, 0.85, a2], "center", W);
+      if (maxLives > 0) {
+        drawText(livesLeft === 0 ? "No lives remaining..." : `${livesLeft} ${livesLeft === 1 ? "life" : "lives"} left`, 0, H / 2.0 + 10.0, 22, [1, 0.55, 0.65, a2], "center", W);
+      }
     }
   }
 
@@ -4994,15 +6050,32 @@
 
   function drawEnd() {
     drawText("VICTORY!", 0, 210, 98, [1.0, 0.85, 0.3], "center", W);
-    const sub = rescued
-      ? "You rescued your brother!"
+    const sub = runMode === "main"
+      ? "You conquered all 4 Trials and defeated the Infernal Sovereign!"
       : isDefaultOrder()
-      ? "All 20 rooms escaped!"
-      : `Completed custom order: ${levelOrder.map((i) => i + 1).join(" → ")}`;
+      ? "All 20 Extra Levels completed!"
+      : `Completed Extra Levels order: ${levelOrder.map((i) => i + 1).join(" → ")}`;
     drawText(sub, 0, 270, 24, [0.92, 0.84, 1.0], "center", W);
     drawText(`Deaths: ${deaths}     Time: ${fmtTime(totalTime)}`, 0, 380, 36, [1, 1, 1], "center", W);
     if (clock % 1.2 < 0.85) {
       drawText("Press SPACE to play again (or ESC for Main Menu)", 0, 520, 26, [1, 1, 1], "center", W);
+    }
+    drawTopLeftInfo(22);
+  }
+
+  function drawGameOver() {
+    ctx.fillStyle = rgba(0.06, 0.01, 0.03, 0.72);
+    ctx.fillRect(0, 0, W, H);
+    drawText("GAME OVER", 0, 215, 94, [1.0, 0.25, 0.32], "center", W);
+    drawText(`You lost all ${maxLives} ${maxLives === 1 ? "life" : "lives"}!`, 0, 275, 28, [1.0, 0.82, 0.86], "center", W);
+    const reached = runMode === "main"
+      ? (boss ? "Level 5: The Infernal Sovereign" : `Main Level ${mainIdx + 1} of ${MAIN_LEVEL_COUNT}`)
+      : runMode === "extra"
+      ? `Extra Level ${levelIdx + 1} (${orderPos + 1} of ${levelOrder.length})`
+      : "Custom Level";
+    drawText(`Reached: ${reached}     Deaths: ${deaths}     Time: ${fmtTime(totalTime)}`, 0, 370, 24, [0.92, 0.9, 1], "center", W);
+    if (clock % 1.2 < 0.85) {
+      drawText("Press SPACE or ENTER to Try Again  |  ESC for Main Menu", 0, 505, 24, [1, 0.92, 0.7], "center", W);
     }
     drawTopLeftInfo(22);
   }
@@ -5018,12 +6091,13 @@
       drawTitle();
     } else if (state === State.END) {
       drawEnd();
+    } else if (state === State.GAMEOVER) {
+      drawGameOver();
     } else if (state === State.EDITOR) {
       drawEditor();
-    } else if (state === State.BOSS || state === State.SCENE) {
+    } else if (state === State.BOSS) {
       if (blocksDirty) paintBlocks();
-      if (state === State.BOSS) drawBoss();
-      else drawScene();
+      drawBoss();
     } else {
       drawGame();
     }
@@ -5072,6 +6146,7 @@
       shake = Math.max(0.0, shake - dt * 30.0);
       flash = Math.max(0.0, flash - dt * 1.5);
       bannerT = Math.max(0.0, bannerT - dt);
+      checkpointToastT = Math.max(0.0, checkpointToastT - dt);
       fadeIn = Math.max(0.0, fadeIn - dt * 2.5);
 
       for (const [k, v] of springAnim.entries()) {
@@ -5081,17 +6156,16 @@
       }
 
       if (!isAnyModalOpen()) {
-        // Timer only runs in normal levels; it is frozen during boss fights and cutscenes.
-        if (state === State.PLAY || state === State.DEAD || state === State.WON) {
+        // Timer only runs in normal levels when timer is enabled; frozen in boss fight.
+        if (!timerDisabled && (state === State.PLAY || state === State.DEAD || state === State.WON)) {
           if (limitTime < TIME_LIMIT) limitTime = Math.min(TIME_LIMIT, limitTime + dt);
           if (Math.abs(limitTime - savedLimitTime) >= 1.0) saveSessionTime();
-          // If time ran out right before a boss fight, let the boss + animation finish first.
-          const bossNext = state === State.WON && (levelIdx === 9 || levelIdx === LEVEL_COUNT - 1);
+          const bossNext = state === State.WON && runMode === "main" && mainIdx === MAIN_LEVEL_COUNT - 2;
           if (limitTime >= TIME_LIMIT && !bossNext) {
             lockGame();
           }
         }
-        if (!isLocked) {
+        if (timerDisabled || !isLocked) {
           if (state === State.PLAY) {
             levelTime += dt;
             totalTime += dt;
@@ -5106,13 +6180,17 @@
             updateMovingEntities(dt);
             updateCrumbleBlocks(dt, false);
             if (stateT > 0.85) {
-              loadLevel(levelIdx, true);
-              beginPlay();
+              if (maxLives > 0 && livesLeft <= 0) {
+                state = State.GAMEOVER;
+                stateT = 0.0;
+                syncMenuChrome();
+              } else {
+                loadLevel(levelIdx, true);
+                beginPlay();
+              }
             }
           } else if (state === State.BOSS) {
             updateBoss(dt);
-          } else if (state === State.SCENE) {
-            updateScene(dt);
           } else if (state === State.WON) {
             stateT += dt;
             if (stateT >= 0.9) {
@@ -5124,7 +6202,7 @@
     }
 
     if (state === State.TITLE) {
-      menuTimeSummary.textContent = fmtTime(Math.ceil(Math.max(0.0, TIME_LIMIT - limitTime)));
+      menuTimeSummary.textContent = timerDisabled ? "No Timer" : fmtTime(Math.ceil(Math.max(0.0, TIME_LIMIT - limitTime)));
     }
 
     render();
@@ -5147,10 +6225,10 @@
       ph: Math.random() * Math.PI * 2,
     });
   }
-  loadLevel(levelOrder[0]);
+  loadLevel(0);
   state = State.TITLE;
   syncMenuChrome();
-  if (isLocked) {
+  if (!timerDisabled && isLocked) {
     lockGame();
   }
   requestAnimationFrame(tick);

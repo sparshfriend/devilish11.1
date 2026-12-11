@@ -78,23 +78,44 @@
       color: #e9d7ff;
       letter-spacing: 1px;
     }
-    #play-btn {
-      padding: 13px 54px;
-      font-size: 21px;
+    .menu-primary-row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    #play-btn, #extra-levels-btn {
+      padding: 13px 44px;
+      font-size: 20px;
       font-weight: 900;
       letter-spacing: 2px;
       border-radius: 999px;
+      cursor: pointer;
+      transition: transform 0.12s, box-shadow 0.12s, filter 0.12s;
+    }
+    #play-btn {
       border: 2px solid #ff8c96;
       background: linear-gradient(180deg, #ff4757 0%, #c81d2f 100%);
       color: #ffffff;
-      cursor: pointer;
       box-shadow: 0 10px 28px rgba(255, 50, 75, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.35);
-      transition: transform 0.12s, box-shadow 0.12s, filter 0.12s;
     }
     #play-btn:hover {
       transform: translateY(-2px) scale(1.03);
       filter: brightness(1.08);
       box-shadow: 0 14px 34px rgba(255, 60, 85, 0.55);
+    }
+    #extra-levels-btn {
+      padding: 13px 28px;
+      border: 2px solid #6ce5ff;
+      background: linear-gradient(180deg, #2d1b4e 0%, #190d30 100%);
+      color: #c8f5ff;
+      box-shadow: 0 10px 24px rgba(45, 190, 255, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    }
+    #extra-levels-btn:hover {
+      transform: translateY(-2px) scale(1.03);
+      filter: brightness(1.12);
+      box-shadow: 0 14px 30px rgba(108, 229, 255, 0.38);
     }
     .menu-actions {
       display: flex;
@@ -515,9 +536,12 @@
       <div class="menu-top">
         <div class="menu-logo">
           <h1>DEVILISH</h1>
-          <p>20 Trials of Flame &amp; Steel</p>
+          <p>5 Epic Trials &amp; The Infernal Sovereign</p>
         </div>
-        <button id="play-btn" type="button">PLAY</button>
+        <div class="menu-primary-row">
+          <button id="play-btn" type="button">PLAY</button>
+          <button id="extra-levels-btn" type="button">EXTRA LEVELS</button>
+        </div>
         <div class="menu-actions">
           <button id="settings-open-btn" class="menu-sec-btn" type="button">Settings</button>
           <button id="music-open-btn" class="menu-sec-btn" type="button">Music</button>
@@ -527,13 +551,16 @@
           <button id="player-open-btn" class="menu-sec-btn" type="button">Player Control</button>
           <button id="editor-open-btn" class="menu-sec-btn" type="button">Level Editor</button>
           <button id="timer-open-btn" class="menu-sec-btn" type="button">Timer</button>
+          <button id="lives-open-btn" class="menu-sec-btn" type="button">Lives</button>
         </div>
       </div>
       <div class="menu-bottom-card">
-        <div class="menu-stat">Level Order: <strong id="menu-order-summary">1 - 20</strong></div>
+        <div class="menu-stat">Main Quest: <strong>5 Levels</strong></div>
+        <div class="menu-stat">Extra Order: <strong id="menu-order-summary">1 - 20</strong></div>
+        <div class="menu-stat">Lives: <strong id="menu-lives-summary">5</strong></div>
         <div class="menu-stat">Cloak: <strong id="menu-cloak-summary">Crimson</strong></div>
         <div class="menu-stat">Clears: <strong id="menu-clears-summary">0</strong></div>
-        <div class="menu-stat">Session Left: <strong id="menu-time-summary">10:00</strong></div>
+        <div class="menu-stat">Timer: <strong id="menu-time-summary">10:00</strong></div>
       </div>
     </div>
 
@@ -551,7 +578,7 @@
     <div id="play-pass-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="play-pass-title">
       <div class="modal-box">
         <h2 id="play-pass-title">ENTER PLAY PASSCODE</h2>
-        <p>Enter passcode to configure level order and start playing.</p>
+        <p id="play-pass-desc">Enter passcode to continue.</p>
         <input id="play-pass-input" type="password" inputmode="numeric" maxlength="12" placeholder="Passcode" autocomplete="off" />
         <div class="modal-btn-row">
           <button id="play-pass-cancel" class="modal-btn" type="button">Cancel</button>
@@ -561,11 +588,11 @@
       </div>
     </div>
 
-    <!-- Level Reorder Modal -->
+    <!-- Extra Levels (20-Level Order) Modal -->
     <div id="order-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="order-title">
       <div class="order-box">
-        <h2 id="order-title">Select Level Order</h2>
-        <p class="order-sub">Your previous order is saved automatically. Edit it or click Start Playing to continue with this order.</p>
+        <h2 id="order-title">Extra Levels (20 Levels)</h2>
+        <p class="order-sub">Pick or reorder any of the 20 classic levels. Your order is saved automatically.</p>
         <div id="order-grid" class="order-grid"></div>
         <div id="order-preview"></div>
         <div class="order-controls">
@@ -585,7 +612,7 @@
         <h2 id="settings-title">Settings</h2>
         <div class="setting-row">
           <div>
-            <div class="setting-label">Saved Level Order</div>
+            <div class="setting-label">Extra Levels Order</div>
             <div class="setting-sub" id="settings-order-sub">1 - 20</div>
           </div>
           <button id="settings-edit-order" class="order-btn" type="button">Edit Order</button>
@@ -736,8 +763,8 @@
     <div id="timer-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="timer-title">
       <div class="modal-box">
         <h2 id="timer-title">SESSION TIMER</h2>
-        <p>Set how long you can play before the game locks.</p>
-        <div id="timer-value" style="font-size:44px;font-weight:900;margin:10px 0;">10:00</div>
+        <p>Set how long you can play before the game locks, or turn the timer off.</p>
+        <div id="timer-value" style="font-size:40px;font-weight:900;margin:10px 0;">10:00</div>
         <div class="modal-btn-row">
           <button id="timer-minus" class="modal-btn" type="button">- 1 min</button>
           <button id="timer-plus" class="modal-btn" type="button">+ 1 min</button>
@@ -749,9 +776,35 @@
           <button class="modal-btn timer-preset" data-min="30" type="button">30</button>
           <button class="modal-btn timer-preset" data-min="60" type="button">60</button>
         </div>
+        <div class="modal-btn-row" style="margin-top:8px;">
+          <button id="timer-off-btn" class="modal-btn" type="button">No Timer (Off)</button>
+        </div>
         <div id="timer-msg" class="err-msg"></div>
         <div class="modal-btn-row" style="margin-top:14px;">
           <button id="timer-done" class="modal-btn primary" type="button">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lives Selector Modal -->
+    <div id="lives-overlay" class="overlay-backdrop" role="dialog" aria-modal="true" aria-labelledby="lives-title">
+      <div class="modal-box">
+        <h2 id="lives-title">PLAYER LIVES</h2>
+        <p>Select how many lives you have per run. Dying when out of lives ends the game.</p>
+        <div id="lives-value" style="font-size:40px;font-weight:900;margin:10px 0;">5</div>
+        <div class="modal-btn-row">
+          <button id="lives-minus" class="modal-btn" type="button">- 1 Life</button>
+          <button id="lives-plus" class="modal-btn" type="button">+ 1 Life</button>
+        </div>
+        <div class="modal-btn-row" style="margin-top:8px;">
+          <button class="modal-btn lives-preset" data-lives="1" type="button">1</button>
+          <button class="modal-btn lives-preset" data-lives="3" type="button">3</button>
+          <button class="modal-btn lives-preset" data-lives="5" type="button">5</button>
+          <button class="modal-btn lives-preset" data-lives="10" type="button">10</button>
+          <button class="modal-btn lives-preset" data-lives="0" type="button">Unlimited</button>
+        </div>
+        <div class="modal-btn-row" style="margin-top:14px;">
+          <button id="lives-done" class="modal-btn primary" type="button">Done</button>
         </div>
       </div>
     </div>
@@ -798,6 +851,6 @@
       </div>
     </div>
   </div>
-  <script src="game.js?v=5"></script>
+  <script src="game.js?v=6"></script>
 </body>
 </html>
